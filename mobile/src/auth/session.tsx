@@ -1,93 +1,157 @@
+// Who is signed in, and the bound API they use. The app keeps no shop data on the phone:
+// everything is read from and written to the server. The phone only stores (in the system's
+// secure storage) the session token, the phone's device token, the last mobile number and the
+// display language, so it can ask for just the PIN until the user signs out.
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
-import { useSQLiteContext } from 'expo-sqlite';
-import * as Crypto from 'expo-crypto';
-import * as repo from '@/db/repo';
-import { uuidv7 } from '@/domain/ids';
+import * as SecureStore from 'expo-secure-store';
+import * as auth from '@/api/auth';
+import { isAuthError, isNetworkError, request, type Method } from '@/api/http';
+import { getShop, updateShop, type Api, type ShopInfo } from '@/api/shop';
+import { API_URL } from '@/config';
 import { can, type Permission } from '@/domain/permissions';
+import { DEFAULT_LANG, LangContext, type Lang } from '@/i18n';
 
-export const newId = () => uuidv7((n) => Crypto.getRandomBytes(n));
-export const hashPin: repo.HashFn = (s) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, s);
-export const newSalt = () => Array.from(Crypto.getRandomBytes(16), (b) => b.toString(16).padStart(2, '0')).join('');
-
-/** Lock the app if it stays in the background longer than this. */
+/** Ask for the PIN again if the app stays in the background longer than this. */
 const IDLE_LOCK_MS = 3 * 60_000;
 
-interface Shop {
-  tenantId: string;
-  branchId: string;
-  deviceId: string;
-  devicePrefix: string;
-  shopLocationId: string;
-  nameBn: string;
-  nameEn: string;
-  address: string;
-  phone: string;
-  memoFooter: string;
-  memoExtra: string;
-  memoPaper: 'a5' | '80mm' | '58mm';
+const K = { session: 'khan.session', device: 'khan.device', phone: 'khan.lastPhone', lang: 'khan.lang' } as const;
+
+async function readStore(key: string): Promise<string | null> {
+  try { return await SecureStore.getItemAsync(key); } catch { return null; }
+}
+async function writeStore(key: string, value: string | null): Promise<void> {
+  try {
+    if (value == null) await SecureStore.deleteItemAsync(key);
+    else await SecureStore.setItemAsync(key, value);
+  } catch { /* storage unavailable: the user signs in again next time */ }
 }
 
+export const rememberPhone = (phone: string) => writeStore(K.phone, phone);
+export const lastPhone = () => readStore(K.phone);
+export const deviceToken = () => readStore(K.device);
+
+export type { SessionUser } from '@/api/auth';
+
 interface SessionValue {
-  db: repo.Db;
   ready: boolean;
-  shop: Shop | null;
-  user: repo.UserRow | null;
-  ctx: repo.Ctx | null;
+  user: auth.SessionUser | null;
+  shop: ShopInfo | null;
+  /** Calls the server as the signed-in user. A refused session signs the user out. */
+  api: Api;
+  apiToken: string | null;
   reloadShop: () => Promise<void>;
-  signIn: (u: repo.UserRow) => void;
-  signOut: () => void;
+  lang: Lang;
+  /** Changes this phone's language; for owners also the shop's default. */
+  setLang: (l: Lang) => Promise<void>;
+  /** After the server accepted mobile number + password. */
+  signIn: (r: auth.SignedIn) => Promise<void>;
+  /** Signed in, but the PIN must be entered (app start, idle, or "Lock"). */
+  locked: boolean;
+  lock: () => void;
+  /** Checks the PIN with the server; resolves when the app is open. */
+  unlock: (pin: string) => Promise<void>;
+  /** Ends the session here and on the server. Next time needs mobile number and password. */
+  signOut: () => Promise<void>;
   can: (p: Permission) => boolean;
+  /** The last server call failed for lack of connection (cleared by the next successful call). */
+  offline: boolean;
+  /** Retries: reloads the shop to check the connection. */
+  retry: () => Promise<void>;
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
 
-async function fetchShop(db: repo.Db): Promise<Shop | null> {
-  if (!(await repo.isSetupDone(db))) return null;
-  const g = (k: string) => repo.getSetting(db, k).then((v) => v ?? '');
-  return {
-    tenantId: await g(repo.SETTING.tenantId),
-    branchId: await g(repo.SETTING.branchId),
-    deviceId: await g(repo.SETTING.deviceId),
-    devicePrefix: await g(repo.SETTING.devicePrefix),
-    shopLocationId: await g(repo.SETTING.shopLocationId),
-    nameBn: await g(repo.SETTING.shopNameBn),
-    nameEn: await g(repo.SETTING.shopNameEn),
-    address: await g(repo.SETTING.shopAddress),
-    phone: await g(repo.SETTING.shopPhone),
-    memoFooter: await g(repo.SETTING.memoFooter),
-    memoExtra: await g(repo.SETTING.memoExtra),
-    memoPaper: ((await g(repo.SETTING.memoPaper)) || '80mm') as Shop['memoPaper'],
-  };
-}
-
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const sqlite = useSQLiteContext();
-  const db = sqlite as unknown as repo.Db; // expo-sqlite matches the Db interface
-  const [shop, setShop] = useState<Shop | null>(null);
   const [ready, setReady] = useState(false);
-  const [user, setUser] = useState<repo.UserRow | null>(null);
+  const [user, setUser] = useState<auth.SessionUser | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [shop, setShop] = useState<ShopInfo | null>(null);
+  const [locked, setLocked] = useState(true);
+  const [offline, setOffline] = useState(false);
+  const [localLang, setLocalLang] = useState<Lang | null>(null);
   const backgroundedAt = useRef<number | null>(null);
+  // The token is also kept in a ref so API calls made from callbacks always use the current one.
+  const tokenRef = useRef<string | null>(null);
 
-  const reloadShop = useCallback(async () => {
-    setShop(await fetchShop(db));
-    setReady(true);
-  }, [db]);
-
+  // On start: a phone that was signed in stays signed in, locked until the PIN is entered.
   useEffect(() => {
     let live = true;
-    fetchShop(db).then((v) => {
+    (async () => {
+      const [saved, l] = await Promise.all([readStore(K.session), readStore(K.lang)]);
       if (!live) return;
-      setShop(v);
+      if (l === 'bn' || l === 'en') setLocalLang(l);
+      if (saved) {
+        try {
+          const s = JSON.parse(saved) as { token: string; user: auth.SessionUser };
+          tokenRef.current = s.token;
+          setUser(s.user);
+          setToken(s.token);
+        } catch { await writeStore(K.session, null); }
+      }
       setReady(true);
-    });
+    })();
     return () => { live = false; };
-  }, [db]);
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const t = tokenRef.current;
+    tokenRef.current = null;
+    setUser(null);
+    setToken(null);
+    setShop(null);
+    setLocked(true);
+    await writeStore(K.session, null);
+    if (t) await auth.logout(API_URL, t);
+  }, []);
+
+  const api = useMemo<Api>(() => ({
+    async request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+      try {
+        const out = await request<T>(API_URL, method, `/api${path}`, tokenRef.current ? `Bearer ${tokenRef.current}` : null, body);
+        setOffline(false);
+        return out;
+      } catch (e) {
+        setOffline(isNetworkError(e));
+        // Session ended on the server (expired, signed out elsewhere, account reset or turned off).
+        if (isAuthError(e)) await signOut();
+        throw e;
+      }
+    },
+  }), [signOut]);
+
+  const reloadShop = useCallback(async () => { setShop(await getShop(api)); }, [api]);
+
+  const signIn = useCallback(async (r: auth.SignedIn) => {
+    tokenRef.current = r.session.token;
+    if (r.device.token) await writeStore(K.device, r.device.token);
+    await writeStore(K.session, JSON.stringify({ token: r.session.token, user: r.user }));
+    setToken(r.session.token);
+    setUser(r.user);
+    setShop(await getShop(api));
+    setLocked(false);
+  }, [api]);
+
+  const unlock = useCallback(async (pin: string) => {
+    if (!tokenRef.current) throw new Error('Not signed in');
+    try {
+      const r = await auth.unlock(API_URL, tokenRef.current, pin);
+      // The server is the authority on name and role; keep the saved copy fresh.
+      setUser(r.user);
+      await writeStore(K.session, JSON.stringify({ token: tokenRef.current, user: r.user }));
+      setShop(await getShop(api));
+      setLocked(false);
+    } catch (e) {
+      if (isAuthError(e)) await signOut();
+      throw e;
+    }
+  }, [api, signOut]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
-        if (backgroundedAt.current && Date.now() - backgroundedAt.current > IDLE_LOCK_MS) setUser(null);
+        if (backgroundedAt.current && Date.now() - backgroundedAt.current > IDLE_LOCK_MS) setLocked(true);
         backgroundedAt.current = null;
       } else if (backgroundedAt.current == null) {
         backgroundedAt.current = Date.now();
@@ -96,34 +160,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => sub.remove();
   }, []);
 
-  const ctx = useMemo<repo.Ctx | null>(
-    () => (shop && user ? { tenantId: shop.tenantId, branchId: shop.branchId, deviceId: shop.deviceId, userId: user.id, newId } : null),
-    [shop, user],
-  );
+  // This phone's own choice wins; otherwise the shop's default language.
+  const lang: Lang = localLang ?? shop?.lang ?? DEFAULT_LANG;
+  const setLang = async (l: Lang) => {
+    setLocalLang(l);
+    await writeStore(K.lang, l);
+    if (shop && user && can(user.role, 'settings.manage')) setShop(await updateShop(api, { lang: l }));
+  };
 
   const value: SessionValue = {
-    db,
-    ready,
-    shop,
-    user,
-    ctx,
-    reloadShop,
-    signIn: setUser,
-    signOut: () => setUser(null),
+    ready, user, shop, api, apiToken: token, reloadShop, lang, setLang, signIn, locked,
+    lock: () => setLocked(true), unlock, signOut,
     can: (p) => (user ? can(user.role, p) : false),
+    offline,
+    retry: () => reloadShop().catch(() => {}),
   };
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+  return (
+    <SessionContext.Provider value={value}>
+      <LangContext.Provider value={lang}>{children}</LangContext.Provider>
+    </SessionContext.Provider>
+  );
 }
 
 export function useSession(): SessionValue {
   const v = useContext(SessionContext);
   if (!v) throw new Error('useSession must be used inside SessionProvider');
   return v;
-}
-
-/** For screens that need a signed-in user. Throws only if used outside the signed-in stack. */
-export function useAuthed() {
-  const s = useSession();
-  if (!s.user || !s.ctx || !s.shop) throw new Error('Not signed in');
-  return { ...s, user: s.user, ctx: s.ctx, shop: s.shop };
 }

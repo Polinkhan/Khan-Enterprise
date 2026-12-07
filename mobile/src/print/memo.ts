@@ -22,7 +22,7 @@ export interface MemoData {
   salesman: string;
   customer: { name: string | null; phone: string | null; address: string | null };
   referrer: string | null;
-  lines: { description: string; uom: string; qty: number; unitPrice: number; lineTotal: number;
+  lines: { description: string; uom: string; uomEn?: string; qty: number; unitPrice: number; lineTotal: number;
     lineDiscount: number; memoShare: number }[];
   subtotal: number;      // gross before discounts
   discount: number;
@@ -46,13 +46,13 @@ const esc = (s: string | null | undefined) =>
 const tk = (p: number) => formatTaka(p, 'bn', false);
 const n = (x: number) => toBanglaDigits(formatQty(x));
 
-/** Dhaka-time date + time in Bangla digits, e.g. ০৭/১২/২০২৬ ০৪:৩৫ PM */
-export function memoDateTime(ms: number): string {
+/** Dhaka-time date + time, e.g. ০৭/১২/২০২৬ ০৪:৩৫ PM. Memos print in Bangla; screens pass their language. */
+export function memoDateTime(ms: number, lang: 'bn' | 'en' = 'bn'): string {
   const d = new Date(ms + 6 * 3600_000);
   const p = (x: number) => String(x).padStart(2, '0');
   const h = d.getUTCHours();
   const s = `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${p(h % 12 || 12)}:${p(d.getUTCMinutes())} ${h < 12 ? 'AM' : 'PM'}`;
-  return toBanglaDigits(s);
+  return lang === 'bn' ? toBanglaDigits(s) : s;
 }
 
 /** Page size in points (1/72 inch) for expo-print. Thermal paper is one long page. */

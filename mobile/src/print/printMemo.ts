@@ -1,12 +1,10 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import type { Db } from '@/db/repo';
-import { getSale } from '@/db/sales';
+import type { SaleFull } from '@/api/shop';
 import { memoHtml, pageSize, type MemoData, type MemoShop, type Paper } from './memo';
 
-export async function loadMemo(db: Db, docId: string): Promise<MemoData | null> {
-  const s = await getSale(db, docId);
-  if (!s) return null;
+/** Turns a memo from the server into what the memo slip and printout show. */
+export function toMemoData(s: SaleFull): MemoData {
   const d = s.doc;
   return {
     docNo: d.doc_no,
@@ -20,7 +18,7 @@ export async function loadMemo(db: Db, docId: string): Promise<MemoData | null> 
     },
     referrer: d.referrer_name,
     lines: s.lines.map((l) => ({
-      description: l.description, uom: l.uom_name, qty: l.qty, unitPrice: l.unit_price, lineTotal: l.line_total,
+      description: l.description, uom: l.uom_name, uomEn: l.uom_en, qty: l.qty, unitPrice: l.unit_price, lineTotal: l.line_total,
       lineDiscount: l.line_discount, memoShare: l.memo_discount_share,
     })),
     subtotal: d.subtotal,

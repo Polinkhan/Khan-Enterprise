@@ -1,20 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
-import Animated, { FadeInDown, FadeOut, LinearTransition } from 'react-native-reanimated';
+import Animated, { Easing, FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { useSession } from '@/auth/session';
-import { listParties, listProducts, type PartyListRow, type PayMethod, type ProductListRow } from '@/db/repo';
-import { NeedsApproval, postSale, productUnits } from '@/db/sales';
+import { listParties, listProducts, postSale, productUnits } from '@/api/shop';
+import type { PartyListRow, PayMethod, ProductListRow } from '@/db/repo';
+import { NeedsApproval } from '@/db/sales';
 import { computeMemo } from '@/domain/sale';
-import { formatTaka, fromBanglaDigits, parseTaka, toBanglaDigits } from '@/domain/money';
+import { fromBanglaDigits, parseTaka } from '@/domain/money';
 import { formatQty, fromBaseMilli } from '@/domain/quantity';
-import { METHOD_BN } from '@/print/memo';
-import { KIND_LABEL } from '@/ui/labels';
+import { useI18n } from '@/i18n';
+import { KIND_KEY, METHOD_KEY } from '@/ui/labels';
 import {
   Avatar, Button, Dashes, Field, Group, IconButton, IconTile, NoAccess, Notice, Row, Screen, SearchBar,
-  Segmented, Sheet, T, Tap, color, errMsg, radius, space, st, type, useToast,
+  Segmented, Sheet, T, Tap, color, radius, space, st, useTextStyle, useToast,
 } from '@/ui/kit';
+import { motion } from '@/ui/theme';
+
+const lineLayout = LinearTransition.duration(motion.base).easing(Easing.out(Easing.cubic));
 
 type Unit = Awaited<ReturnType<typeof productUnits>>[number];
 interface Line {
@@ -23,7 +27,7 @@ interface Line {
 }
 interface Pay { method: PayMethod; amount: string; trx: string }
 
-const money = (v: string) => (v.trim() ? parseTaka(v) : 0);
+const money0 = (v: string) => (v.trim() ? parseTaka(v) : 0);
 const qtyNum = (v: string) => {
   const n = Number(fromBanglaDigits(v).replace(/,/g, ''));
   return Number.isFinite(n) ? n : NaN;
@@ -56,7 +60,7 @@ function SearchSheet<R extends { id: string }>({
         style={{ flexGrow: 0 }}
         ListEmptyComponent={<T v="body" c={color.muted} style={{ textAlign: 'center', paddingVertical: 32 }}>{empty}</T>}
         renderItem={({ item, index }) => (
-          <Tap onPress={() => { onPick(item); setQ(''); }} scaleTo={0.985}>
+          <Tap onPress={() => { onPick(item); setQ(''); }}>
             <View style={[{ backgroundColor: color.surface, overflow: 'hidden' },
               index === 0 && { borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
               index === rows.length - 1 && { borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg }]}>
@@ -71,7 +75,9 @@ function SearchSheet<R extends { id: string }>({
 
 export default function NewMemo() {
   const toast = useToast();
-  const { db, ctx, shop, user, can } = useSession();
+  const ts = useTextStyle();
+  const { t, money, digits, qty, unitName, err: localErr } = useI18n();
+  const { api, user, can } = useSession();
   const [lines, setLines] = useState<Line[]>([]);
   const [customer, setCustomer] = useState<PartyListRow | null>(null);
   const [walkin, setWalkin] = useState({ name: '', phone: '' });
@@ -83,29 +89,28 @@ export default function NewMemo() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const seeAll = can('party.view_all_dues');
-  const searchProducts = useMemo(() => (q: string) => listProducts(db, q), [db]);
+  const searchProducts = useMemo(() => (q: string) => listProducts(api, q), [api]);
   const searchCustomers = useMemo(() => (q: string) =>
-    listParties(db, { search: q, ownerUserId: seeAll ? undefined : user?.id })
-      .then((r) => r.filter((p) => p.kind !== 'supplier')), [db, seeAll, user?.id]);
-  const searchMistri = useMemo(() => (q: string) => listParties(db, { search: q, kind: 'mistri' }), [db]);
+    listParties(api, { search: q })
+      .then((r) => r.filter((p) => p.kind !== 'supplier')), [api]);
+  const searchMistri = useMemo(() => (q: string) => listParties(api, { search: q, kind: 'mistri' }), [api]);
 
   const calc = useMemo(() => {
-    const parsed = lines.map((l) => ({ qty: qtyNum(l.qty), unitPrice: money(l.price), lineDiscount: money(l.discount) }));
+    const parsed = lines.map((l) => ({ qty: qtyNum(l.qty), unitPrice: money0(l.price), lineDiscount: money0(l.discount) }));
     const bad = parsed.some((p) => !(p.qty > 0) || p.unitPrice == null || p.lineDiscount == null);
-    const md = money(memoDiscount);
+    const md = money0(memoDiscount);
     const totals = computeMemo(parsed.map((p) => ({
       qty: p.qty > 0 ? p.qty : 0, unitPrice: p.unitPrice ?? 0, lineDiscount: p.lineDiscount ?? 0,
     })), md ?? 0);
-    const paid = pays.reduce((a, p) => a + (money(p.amount) ?? 0), 0);
+    const paid = pays.reduce((a, p) => a + (money0(p.amount) ?? 0), 0);
     return { totals, bad: bad || md == null, paid, due: totals.grandTotal - paid };
   }, [lines, memoDiscount, pays]);
 
-  if (!can('sale.create') || !ctx || !shop || !user) return <NoAccess />;
+  if (!can('sale.create') || !user) return <NoAccess />;
 
   async function addProduct(p: ProductListRow) {
     setSheet(null);
-    const units = await productUnits(db, p.id);
+    const units = await productUnits(api, p.id);
     const base = units.find((u) => u.factor_to_base === 1) ?? units[0];
     setLines((ls) => [...ls, {
       key: `${p.id}-${Date.now()}`, productId: p.id, name: [p.brand, p.name, p.size].filter(Boolean).join(' '),
@@ -122,26 +127,25 @@ export default function NewMemo() {
 
   async function save() {
     setErr(null);
-    if (!lines.length) return setErr('অন্তত একটি পণ্য যোগ করুন।');
-    if (calc.bad) return setErr('কোনো লাইনের পরিমাণ বা দাম ঠিক নেই।');
+    if (!lines.length) return setErr(t('memo.errNoItems'));
+    if (calc.bad) return setErr(t('memo.errBadLine'));
     setBusy(true);
     try {
-      const id = await postSale(db, ctx!, user!.role, {
+      const id = await postSale(api, {
         customerId: customer?.id ?? null,
         walkin: customer ? undefined : walkin,
         referrerId: referrer?.id ?? null,
-        locationId: shop!.shopLocationId,
         lines: lines.map((l) => ({
-          productId: l.productId, uom: l.uom, qty: qtyNum(l.qty), unitPrice: money(l.price)!, lineDiscount: money(l.discount)!,
+          productId: l.productId, uom: l.uom, qty: qtyNum(l.qty), unitPrice: money0(l.price)!, lineDiscount: money0(l.discount)!,
         })),
-        memoDiscount: money(memoDiscount) ?? 0,
-        payments: pays.map((p) => ({ method: p.method, amount: money(p.amount) ?? 0, trxId: p.trx })),
+        memoDiscount: money0(memoDiscount) ?? 0,
+        payments: pays.map((p) => ({ method: p.method, amount: money0(p.amount) ?? 0, trxId: p.trx })),
         note,
       });
-      toast('মেমো সেভ হয়েছে');
+      toast(t('memo.saved'));
       router.replace({ pathname: '/sales/[id]', params: { id } });
     } catch (e) {
-      setErr((e instanceof NeedsApproval ? 'অনুমতি লাগবে: ' : '') + errMsg(e));
+      setErr((e instanceof NeedsApproval ? t('common.approvalNeeded') : '') + localErr(e));
     } finally {
       setBusy(false);
     }
@@ -152,17 +156,17 @@ export default function NewMemo() {
     <View>
       <View style={[st.row, { marginBottom: space.md }]}>
         <View>
-          <T v="caption" c={color.muted}>সর্বমোট</T>
-          <T v="title" c={color.cobalt}>{formatTaka(totals.grandTotal)}</T>
+          <T v="caption" c={color.muted}>{t('common.grandTotal')}</T>
+          <T v="title" c={color.cobalt}>{money(totals.grandTotal)}</T>
         </View>
         {lines.length ? (
           <View style={{ alignItems: 'flex-end' }}>
-            <T v="caption" c={color.muted}>{calc.due > 0 ? 'বাকি থাকবে' : calc.due < 0 ? 'অগ্রিম জমা' : 'পুরো পরিশোধ'}</T>
-            <T v="heading" c={calc.due > 0 ? color.khata : color.ledger}>{formatTaka(Math.abs(calc.due))}</T>
+            <T v="caption" c={color.muted}>{t(calc.due > 0 ? 'memo.willBeDue' : calc.due < 0 ? 'memo.advance' : 'memo.fullyPaid')}</T>
+            <T v="heading" c={calc.due > 0 ? color.khata : color.ledger}>{money(Math.abs(calc.due))}</T>
           </View>
         ) : null}
       </View>
-      <Button label="মেমো সেভ করুন" icon="checkmark-circle" size="lg" onPress={save} busy={busy} disabled={!lines.length} />
+      <Button label={t('memo.save')} icon="checkmark-circle" size="lg" onPress={save} busy={busy} disabled={!lines.length} />
     </View>
   );
 
@@ -171,27 +175,29 @@ export default function NewMemo() {
       <Notice text={err} />
 
       <T v="label" c={color.muted} style={{ marginBottom: space.sm, paddingHorizontal: 4 }}>
-        পণ্য{lines.length ? ` (${toBanglaDigits(String(lines.length))})` : ''}
+        {t('memo.items')}{lines.length ? ` (${digits(lines.length)})` : ''}
       </T>
       {lines.map((l, i) => {
         const unit = l.units.find((u) => u.uom_code === l.uom)!;
+        const uName = unitName(unit);
         const q = qtyNum(l.qty);
         const short = q > 0 && q * unit.factor_to_base * 1000 > l.stockBase;
+        const stockStr = qty(fromBaseMilli(l.stockBase, unit.factor_to_base));
         return (
-          <Animated.View key={l.key} entering={FadeInDown.springify().damping(18)} exiting={FadeOut.duration(160)}
-            layout={LinearTransition.springify().damping(20)}
+          <Animated.View key={l.key} entering={FadeIn.duration(motion.fast)} exiting={FadeOut.duration(motion.fast)}
+            layout={lineLayout}
             style={{ backgroundColor: color.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: color.line, padding: space.lg, marginBottom: space.md }}>
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
               <View style={{ width: 24, height: 24, borderRadius: 8, backgroundColor: color.brassSoft, alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
-                <T v="micro" c={color.brass}>{toBanglaDigits(String(i + 1))}</T>
+                <T v="micro" c={color.brass}>{digits(i + 1)}</T>
               </View>
               <View style={{ flex: 1 }}>
                 <T v="bodyStrong">{l.name}</T>
                 <T v="caption" c={short ? color.khata : color.muted}>
-                  {short ? 'স্টকে কম আছে: ' : 'স্টকে আছে '}{toBanglaDigits(formatQty(fromBaseMilli(l.stockBase, unit.factor_to_base)))} {unit.name_bn}
+                  {t(short ? 'memo.shortStock' : 'memo.inStock', { qty: stockStr, unit: uName })}
                 </T>
               </View>
-              <IconButton icon="trash-outline" tone={color.khata} size={19} label="লাইন মুছুন"
+              <IconButton icon="trash-outline" tone={color.khata} size={19} label={t('memo.removeLine')}
                 onPress={() => setLines(lines.filter((x) => x.key !== l.key))} />
             </View>
 
@@ -200,32 +206,32 @@ export default function NewMemo() {
                 <Segmented value={l.uom} onChange={(u) => {
                   const nu = l.units.find((x) => x.uom_code === u)!;
                   patch(l.key, { uom: u, price: takaInput(nu.price) });
-                }} options={l.units.map((u) => ({ value: u.uom_code, label: u.name_bn }))} />
+                }} options={l.units.map((u) => ({ value: u.uom_code, label: unitName(u) }))} />
               </View>
             ) : <View style={{ height: space.md }} />}
 
             <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-end' }}>
               <View style={{ flex: 1.1 }}>
-                <T v="label" c={color.inkSoft} style={{ marginBottom: 6 }}>পরিমাণ ({unit.name_bn})</T>
+                <T v="label" c={color.inkSoft} style={{ marginBottom: 6 }}>{t('memo.qty', { unit: uName })}</T>
                 <View style={{ flexDirection: 'row', alignItems: 'center', height: 52, borderRadius: radius.md, borderWidth: 1.5, borderColor: color.line, backgroundColor: color.glaze }}>
-                  <IconButton icon="remove" label="কমান" onPress={() => step(l, -1)} tone={color.cobalt} />
+                  <IconButton icon="remove" label={t('memo.less')} onPress={() => step(l, -1)} tone={color.cobalt} />
                   <TextInput value={l.qty} onChangeText={(v) => patch(l.key, { qty: v })} keyboardType="decimal-pad"
-                    selectTextOnFocus style={[type.heading, { flex: 1, textAlign: 'center', color: color.ink, padding: 0 }]} />
-                  <IconButton icon="add" label="বাড়ান" onPress={() => step(l, 1)} tone={color.cobalt} />
+                    selectTextOnFocus style={[ts('heading'), { flex: 1, textAlign: 'center', color: color.ink, padding: 0 }]} />
+                  <IconButton icon="add" label={t('memo.more')} onPress={() => step(l, 1)} tone={color.cobalt} />
                 </View>
               </View>
-              <Field style={{ flex: 1, marginBottom: 0 }} label="দর" value={l.price} suffix="৳"
+              <Field style={{ flex: 1, marginBottom: 0 }} label={t('common.price')} value={l.price} suffix="৳"
                 onChangeText={(v) => patch(l.key, { price: v })} keyboardType="decimal-pad" selectTextOnFocus />
             </View>
 
             <View style={[st.row, { marginTop: space.md, alignItems: 'flex-end' }]}>
               {l.showDiscount ? (
-                <Field style={{ width: 140, marginBottom: 0 }} label="ছাড়" value={l.discount} autoFocus suffix="৳"
+                <Field style={{ width: 140, marginBottom: 0 }} label={t('common.discount')} value={l.discount} autoFocus suffix="৳"
                   onChangeText={(v) => patch(l.key, { discount: v })} keyboardType="decimal-pad" placeholder="0" />
               ) : (
-                <T v="label" c={color.cobalt} onPress={() => patch(l.key, { showDiscount: true })}>+ ছাড় দিন</T>
+                <T v="label" c={color.cobalt} onPress={() => patch(l.key, { showDiscount: true })}>{t('memo.addDiscount')}</T>
               )}
-              <T v="heading">{formatTaka(totals.lines[i]?.net ?? 0)}</T>
+              <T v="heading">{money(totals.lines[i]?.net ?? 0)}</T>
             </View>
           </Animated.View>
         );
@@ -236,23 +242,24 @@ export default function NewMemo() {
         marginBottom: space.xl,
       }}>
         <Ionicons name="add-circle" size={24} color={color.cobalt} />
-        <T v="bodyStrong" c={color.cobalt}>{lines.length ? 'আরও পণ্য যোগ করুন' : 'পণ্য যোগ করুন'}</T>
+        <T v="bodyStrong" c={color.cobalt}>{t(lines.length ? 'memo.addMore' : 'memo.addItem')}</T>
       </Tap>
 
-      <Group title="ক্রেতা">
+      <Group title={t('memo.customer')}>
         {customer ? (
-          <Row title={customer.name} subtitle={`${customer.phone ?? ''}   আগের বাকি ${formatTaka(customer.balance)}`}
+          <Row title={customer.name}
+            subtitle={[customer.phone ? digits(customer.phone) : null, t('memo.prevDue', { amount: money(customer.balance) })].filter(Boolean).join('   ')}
             left={<Avatar name={customer.name} />} last
-            right={<IconButton icon="close" label="ক্রেতা বাদ দিন" onPress={() => setCustomer(null)} tone={color.muted} />} />
+            right={<IconButton icon="close" label={t('memo.removeCustomer')} onPress={() => setCustomer(null)} tone={color.muted} />} />
         ) : (
           <>
-            <Row title="খাতার কাস্টমার বাছুন" subtitle="বাকিতে বিক্রি করতে হলে" left={<IconTile icon="book" />}
+            <Row title={t('memo.pickCustomer')} subtitle={t('memo.pickCustomerSub')} left={<IconTile icon="book" />}
               onPress={() => setSheet('customer')} />
             <View style={{ padding: space.lg, paddingBottom: 4 }}>
-              <T v="caption" c={color.muted} style={{ marginBottom: space.sm }}>অথবা নগদ ক্রেতা (পুরো টাকা দিতে হবে)</T>
+              <T v="caption" c={color.muted} style={{ marginBottom: space.sm }}>{t('memo.orWalkin')}</T>
               <View style={{ flexDirection: 'row', gap: 10 }}>
-                <Field style={{ flex: 1 }} placeholder="নাম" value={walkin.name} onChangeText={(v) => setWalkin({ ...walkin, name: v })} />
-                <Field style={{ flex: 1 }} placeholder="মোবাইল" keyboardType="phone-pad" value={walkin.phone}
+                <Field style={{ flex: 1 }} placeholder={t('common.name')} value={walkin.name} onChangeText={(v) => setWalkin({ ...walkin, name: v })} />
+                <Field style={{ flex: 1 }} placeholder={t('common.mobile')} keyboardType="phone-pad" value={walkin.phone}
                   onChangeText={(v) => setWalkin({ ...walkin, phone: v })} />
               </View>
             </View>
@@ -260,90 +267,92 @@ export default function NewMemo() {
         )}
       </Group>
 
-      <Group title="মিস্ত্রি (যদি থাকে)">
+      <Group title={t('memo.mistri')}>
         {referrer ? (
-          <Row title={referrer.name} subtitle={referrer.phone ?? undefined} left={<Avatar name={referrer.name} icon="hammer" />} last
-            right={<IconButton icon="close" label="মিস্ত্রি বাদ দিন" onPress={() => setReferrer(null)} tone={color.muted} />} />
+          <Row title={referrer.name} subtitle={referrer.phone ? digits(referrer.phone) : undefined} left={<Avatar name={referrer.name} icon="hammer" />} last
+            right={<IconButton icon="close" label={t('memo.removeMistri')} onPress={() => setReferrer(null)} tone={color.muted} />} />
         ) : (
-          <Row title="মিস্ত্রি যোগ করুন" subtitle="কে কাস্টমার এনেছেন" left={<IconTile icon="hammer" tone={color.brass} />}
+          <Row title={t('memo.addMistri')} subtitle={t('memo.addMistriSub')} left={<IconTile icon="hammer" tone={color.brass} />}
             onPress={() => setSheet('mistri')} last />
         )}
       </Group>
 
-      <Group title="হিসাব">
+      <Group title={t('memo.summary')}>
         <View style={{ padding: space.lg }}>
-          <View style={st.row}><T v="body" c={color.muted}>মোট</T><T v="body">{formatTaka(totals.subtotal)}</T></View>
-          <Field style={{ marginTop: space.md, marginBottom: 0 }} label="পুরো মেমোতে ছাড়" value={memoDiscount}
+          <View style={st.row}><T v="body" c={color.muted}>{t('common.total')}</T><T v="body">{money(totals.subtotal)}</T></View>
+          <Field style={{ marginTop: space.md, marginBottom: 0 }} label={t('memo.memoDiscount')} value={memoDiscount}
             onChangeText={setMemoDiscount} keyboardType="decimal-pad" placeholder="0" icon="pricetag-outline" suffix="৳" />
           {totals.totalDiscount ? (
-            <T v="caption" c={color.ledger} style={{ marginTop: 6 }}>মোট ছাড় {formatTaka(totals.totalDiscount)}</T>
+            <T v="caption" c={color.ledger} style={{ marginTop: 6 }}>{t('memo.totalDiscount', { amount: money(totals.totalDiscount) })}</T>
           ) : null}
           <Dashes />
           <View style={st.row}>
-            <T v="heading">সর্বমোট</T>
-            <T v="title" c={color.cobalt}>{formatTaka(totals.grandTotal)}</T>
+            <T v="heading">{t('common.grandTotal')}</T>
+            <T v="title" c={color.cobalt}>{money(totals.grandTotal)}</T>
           </View>
         </View>
       </Group>
 
-      <Group title="জমা" action={
+      <Group title={t('memo.payment')} action={
         <T v="label" c={color.cobalt} onPress={() => setPays([{ method: 'cash', amount: takaInput(totals.grandTotal), trx: '' }])}>
-          পুরো টাকা নগদ
+          {t('memo.fullCash')}
         </T>
       }>
         <View style={{ padding: space.lg, paddingBottom: space.sm }}>
           {pays.map((p, i) => (
-            <Animated.View key={i} entering={FadeInDown.duration(200)} layout={LinearTransition}
+            <Animated.View key={i} entering={FadeIn.duration(motion.fast)} layout={lineLayout}
               style={i > 0 ? { borderTopWidth: 1, borderColor: color.line, paddingTop: space.md } : undefined}>
               <Segmented scroll value={p.method} onChange={(m) => setPay(i, { method: m })}
-                options={METHODS.map((m) => ({ value: m, label: METHOD_BN[m] }))} />
+                options={METHODS.map((m) => ({ value: m, label: t(METHOD_KEY[m]) }))} />
               <View style={{ flexDirection: 'row', gap: 10 }}>
-                <Field style={{ flex: 1 }} placeholder="টাকা" value={p.amount} keyboardType="decimal-pad"
+                <Field style={{ flex: 1 }} placeholder={t('common.amount')} value={p.amount} keyboardType="decimal-pad"
                   onChangeText={(v) => setPay(i, { amount: v })} icon="cash-outline" />
                 {p.method !== 'cash' && p.method !== 'cheque' ? (
                   <Field style={{ flex: 1 }} placeholder="TrxID" value={p.trx} autoCapitalize="characters"
                     onChangeText={(v) => setPay(i, { trx: v })} />
                 ) : null}
-                {i > 0 ? <IconButton icon="close" label="বাদ দিন" tone={color.muted}
+                {i > 0 ? <IconButton icon="close" label={t('common.remove')} tone={color.muted}
                   onPress={() => setPays(pays.filter((_, j) => j !== i))} /> : null}
               </View>
             </Animated.View>
           ))}
           <T v="label" c={color.cobalt} style={{ marginBottom: space.sm }}
-            onPress={() => setPays([...pays, { method: 'bkash', amount: '', trx: '' }])}>+ আরেকভাবে জমা</T>
+            onPress={() => setPays([...pays, { method: 'bkash', amount: '', trx: '' }])}>{t('memo.split')}</T>
           {customer && calc.due !== 0 ? (
-            <T v="caption" c={color.muted}>এই মেমোর পর মোট বাকি হবে {formatTaka(customer.balance + calc.due)}</T>
+            <T v="caption" c={color.muted}>{t('memo.dueAfter', { amount: money(customer.balance + calc.due) })}</T>
           ) : null}
         </View>
       </Group>
 
-      <Field label="নোট" value={note} onChangeText={setNote} placeholder="যেমন: সাইটে ডেলিভারি" />
+      <Field label={t('common.note')} value={note} onChangeText={setNote} placeholder={t('memo.notePh')} />
 
-      <SearchSheet visible={sheet === 'product'} onClose={() => setSheet(null)} title="পণ্য বাছুন"
-        placeholder="নাম, ব্র্যান্ড, সাইজ বা বারকোড" search={searchProducts} onPick={addProduct}
-        empty="কোনো পণ্য পাওয়া যায়নি"
-        renderRow={(p, i, n) => (
-          <Row title={[p.brand, p.name].filter(Boolean).join(' ')} last={i === n - 1}
-            subtitle={[p.size, `${formatTaka(p.sale_price)} / ${p.uom_bn}`].filter(Boolean).join('   ')}
-            left={<IconTile icon="cube" tone={p.qty_base <= 0 ? color.khata : color.cobalt} />}
-            right={<View style={{ alignItems: 'flex-end' }}>
-              <T v="bodyStrong" c={p.qty_base <= 0 ? color.khata : color.ink}>{toBanglaDigits(formatQty(fromBaseMilli(p.qty_base)))}</T>
-              <T v="micro" c={color.muted}>{p.uom_bn}</T>
-            </View>} />
-        )} />
-      <SearchSheet visible={sheet === 'customer'} onClose={() => setSheet(null)} title="কাস্টমার বাছুন"
-        placeholder="নাম বা মোবাইল" search={searchCustomers} empty="কাউকে পাওয়া যায়নি"
+      <SearchSheet visible={sheet === 'product'} onClose={() => setSheet(null)} title={t('memo.pickItem')}
+        placeholder={t('stock.search')} search={searchProducts} onPick={addProduct} empty={t('memo.noItems')}
+        renderRow={(p, i, n) => {
+          const u = unitName({ name_bn: p.uom_bn, name_en: p.uom_en });
+          return (
+            <Row title={[p.brand, p.name].filter(Boolean).join(' ')} last={i === n - 1}
+              subtitle={[p.size, `${money(p.sale_price)} / ${u}`].filter(Boolean).join('   ')}
+              left={<IconTile icon="cube" tone={p.qty_base <= 0 ? color.khata : color.cobalt} />}
+              right={<View style={{ alignItems: 'flex-end' }}>
+                <T v="bodyStrong" c={p.qty_base <= 0 ? color.khata : color.ink}>{qty(fromBaseMilli(p.qty_base))}</T>
+                <T v="micro" c={color.muted}>{u}</T>
+              </View>} />
+          );
+        }} />
+      <SearchSheet visible={sheet === 'customer'} onClose={() => setSheet(null)} title={t('memo.pickCustomerTitle')}
+        placeholder={t('memo.namePhonePh')} search={searchCustomers} empty={t('memo.noOne')}
         onPick={(c) => { setCustomer(c); setSheet(null); }}
         renderRow={(c, i, n) => (
-          <Row title={c.name} subtitle={[KIND_LABEL[c.kind], c.phone].filter(Boolean).join('   ')} last={i === n - 1}
+          <Row title={c.name} subtitle={[t(KIND_KEY[c.kind]), c.phone ? digits(c.phone) : null].filter(Boolean).join('   ')} last={i === n - 1}
             left={<Avatar name={c.name} />}
-            right={<T v="bodyStrong" c={c.balance > 0 ? color.khata : color.faint}>{formatTaka(c.balance)}</T>} />
+            right={<T v="bodyStrong" c={c.balance > 0 ? color.khata : color.faint}>{money(c.balance)}</T>} />
         )} />
-      <SearchSheet visible={sheet === 'mistri'} onClose={() => setSheet(null)} title="মিস্ত্রি বাছুন"
-        placeholder="নাম বা মোবাইল" search={searchMistri} empty="খাতায় কোনো মিস্ত্রি নেই"
+      <SearchSheet visible={sheet === 'mistri'} onClose={() => setSheet(null)} title={t('memo.pickMistri')}
+        placeholder={t('memo.namePhonePh')} search={searchMistri} empty={t('memo.noMistri')}
         onPick={(m) => { setReferrer(m); setSheet(null); }}
         renderRow={(m, i, n) => (
-          <Row title={m.name} subtitle={m.phone ?? undefined} last={i === n - 1} left={<Avatar name={m.name} icon="hammer" />} />
+          <Row title={m.name} subtitle={m.phone ? digits(m.phone) : undefined} last={i === n - 1} left={<Avatar name={m.name} icon="hammer" />} />
         )} />
     </Screen>
   );

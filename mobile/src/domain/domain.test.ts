@@ -6,6 +6,7 @@ import { amountInWords, formatTaka, parseTaka, groupLakh } from './money.ts';
 import { toBaseMilli, fromBaseMilli, movingAverage } from './quantity.ts';
 import { can, canGiveDiscount } from './permissions.ts';
 import { uuidv7, docNumber } from './ids.ts';
+import { isValidPin, normalizeBdPhone } from './phone.ts';
 
 test('lakh grouping and taka format', () => {
   assert.equal(groupLakh('1234567'), '12,34,567');
@@ -58,4 +59,14 @@ test('uuidv7 format and ordering', () => {
   assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.ok(a < b);
   assert.equal(docNumber('A', 123), 'A-000123');
+});
+
+test('mobile numbers normalise and PINs are 5 digits', () => {
+  assert.equal(normalizeBdPhone('+880 1712-345678'), '01712345678');
+  assert.equal(normalizeBdPhone('০১৭১২৩৪৫৬৭৮'), '01712345678');
+  assert.equal(normalizeBdPhone('01212345678'), null);
+  assert.equal(normalizeBdPhone('0171234567'), null);
+  assert.equal(isValidPin('12345'), true);
+  assert.equal(isValidPin('1234'), false);
+  assert.equal(isValidPin('123456'), false);
 });

@@ -26,7 +26,7 @@ async function seed() {
   const mistri = await repo.createParty(db, ctx, {
     kind: 'mistri', name: 'Jamal Mistri', phone: '01911111111', address: '', smsConsent: false, openingDue: 0,
   });
-  const salesmanId = await repo.createUser(db, ctx, { name: 'Rafiq', phone: '', role: 'salesman', pin: '1111' }, hash, 's');
+  const salesmanId = await repo.createUser(db, ctx, { name: 'Rafiq', phone: '01911111112', role: 'salesman', pin: '11111' }, hash, 's');
   const salesCtx = { ...ctx, userId: salesmanId };
   return { ...env, pipe, tap, cust, mistri, salesCtx };
 }

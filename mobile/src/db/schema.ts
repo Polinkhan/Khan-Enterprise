@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { SHARED_SETTINGS, SYNC_TABLES } from '../sync/tables.ts';
 
 // Schema follows masterplan §4, trimmed to the MVP.
 // - Every row has a client-generated UUIDv7 id plus tenant_id/branch_id so sync and
@@ -281,7 +282,61 @@ INSERT INTO settings (key, value) VALUES ('memo_seq', '0'), ('quotation_seq', '0
   ON CONFLICT(key) DO NOTHING;
 `;
 
-export const DATABASE_VERSION = 2;
+// V3: English became the default language. Earlier installs had 'bn' written automatically at
+// setup (never chosen by the user), so switch them once; the owner can change it in Settings.
+export const V3 = `UPDATE settings SET value = 'en' WHERE key = 'lang';`;
+
+// V4 (shared with the server): app_user gets updated_at so user edits can sync last-write-wins.
+export const V4 = `ALTER TABLE app_user ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;`;
+
+// V4 (phone only): sync bookkeeping. Triggers copy every local change into the outbox together with
+// the user signed in at that moment, so the server can check that user's role row by row. While the
+// sync client applies rows pulled from the server it sets sync_state.applying = 1, which silences them.
+const keyExpr = (cols: string[]) => cols.map((c) => `NEW.${c}`).join(` || '|' || `);
+const SYNC_COLS: Record<string, string[] | undefined> = {
+  app_user: ['name', 'phone', 'role', 'pin_salt', 'pin_hash', 'active', 'updated_at'],
+};
+const NOT_APPLYING = '(SELECT applying FROM sync_state WHERE id = 1) = 0';
+const ACTOR = '(SELECT user_id FROM local_session WHERE id = 1)';
+const NOW_MS = "CAST(strftime('%s','now') AS INTEGER) * 1000";
+const sharedList = SHARED_SETTINGS.map((k) => `'${k}'`).join(', ');
+
+export const V4_CLIENT = [
+  `CREATE TABLE sync_state (
+     id INTEGER PRIMARY KEY CHECK (id = 1), applying INTEGER NOT NULL DEFAULT 0, server_url TEXT, device_token TEXT,
+     cursor INTEGER NOT NULL DEFAULT 0, last_sync_at INTEGER, last_error TEXT);`,
+  `INSERT INTO sync_state (id) VALUES (1);`,
+  `CREATE TABLE local_session (id INTEGER PRIMARY KEY CHECK (id = 1), user_id TEXT);`,
+  `INSERT INTO local_session (id) VALUES (1);`,
+  `CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, row_key TEXT NOT NULL,
+     actor_id TEXT, created_at INTEGER NOT NULL);`,
+  `CREATE TABLE sync_reject (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT, row_key TEXT, reason TEXT, at INTEGER);`,
+  ...SYNC_TABLES.flatMap((t) => {
+    const ins = `CREATE TRIGGER ob_${t.name}_i AFTER INSERT ON ${t.name} WHEN ${NOT_APPLYING} BEGIN
+       INSERT INTO outbox (tbl, row_key, actor_id, created_at) VALUES ('${t.name}', ${keyExpr(t.key)}, ${ACTOR}, ${NOW_MS}); END;`;
+    if (t.mode === 'append') return [ins];
+    const cols = SYNC_COLS[t.name];
+    return [ins, `CREATE TRIGGER ob_${t.name}_u AFTER UPDATE${cols ? ` OF ${cols.join(', ')}` : ''} ON ${t.name} WHEN ${NOT_APPLYING} BEGIN
+       INSERT INTO outbox (tbl, row_key, actor_id, created_at) VALUES ('${t.name}', ${keyExpr(t.key)}, ${ACTOR}, ${NOW_MS}); END;`];
+  }),
+  `CREATE TRIGGER ob_setting_i AFTER INSERT ON settings WHEN NEW.key IN (${sharedList}) AND ${NOT_APPLYING} BEGIN
+     INSERT INTO outbox (tbl, row_key, actor_id, created_at) VALUES ('setting', NEW.key, ${ACTOR}, ${NOW_MS}); END;`,
+  `CREATE TRIGGER ob_setting_u AFTER UPDATE ON settings WHEN NEW.key IN (${sharedList}) AND ${NOT_APPLYING} BEGIN
+     INSERT INTO outbox (tbl, row_key, actor_id, created_at) VALUES ('setting', NEW.key, ${ACTOR}, ${NOW_MS}); END;`,
+  // Everything created before sync existed is queued once, so connecting an existing shop uploads it all.
+  ...SYNC_TABLES.map((t) => `INSERT INTO outbox (tbl, row_key, actor_id, created_at)
+     SELECT '${t.name}', ${t.key.join(` || '|' || `)}, NULL, ${NOW_MS} FROM ${t.name};`),
+  `INSERT INTO outbox (tbl, row_key, actor_id, created_at)
+     SELECT 'setting', key, NULL, ${NOW_MS} FROM settings WHERE key IN (${sharedList});`,
+].join('\n');
+
+// V5 (shared): staff sign in with their mobile number, so it must be unique in a shop.
+export const V5 = `CREATE UNIQUE INDEX idx_user_phone ON app_user(tenant_id, phone) WHERE phone IS NOT NULL AND phone <> '';`;
+
+// V6 (phone only): remember the signed-in session, so the phone asks only for the PIN until sign-out.
+export const V6_CLIENT = `ALTER TABLE local_session ADD COLUMN api_token TEXT;`;
+
+export const DATABASE_VERSION = 6;
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase): Promise<void> {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -301,7 +356,26 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase): Promise<void> {
     });
     version = 2;
   }
-  // Future: if (version === 2) { ...; version = 3; }
+  if (version === 2) {
+    await db.execAsync(V3);
+    version = 3;
+  }
+  if (version === 3) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(V4);
+      await db.execAsync(V4_CLIENT);
+    });
+    version = 4;
+  }
+  if (version === 4) {
+    await db.execAsync(V5);
+    version = 5;
+  }
+  if (version === 5) {
+    await db.execAsync(V6_CLIENT);
+    version = 6;
+  }
+  // Future: if (version === 6) { ...; version = 7; }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);
 }

@@ -39,7 +39,7 @@ export class NeedsApproval extends Error {}
 
 interface ProductInfo {
   name: string; brand: string | null; size: string | null; grade: string | null; color: string | null;
-  min_price: number; factor_to_base: number; uom_name: string; must_be_whole: number;
+  min_price: number; factor_to_base: number; uom_name: string; uom_name_en: string; must_be_whole: number;
 }
 
 function describe(p: ProductInfo): string {
@@ -53,7 +53,13 @@ export async function partyBalance(db: Db, partyId: string): Promise<number> {
   return r?.b ?? 0;
 }
 
-export async function postSale(db: Db, ctx: Ctx, role: Role, input: SaleInput): Promise<string> {
+/**
+ * Posts a memo. `numbering` supplies the memo number; phones use their own letter and counter
+ * (A-000001), the server API passes its own (S-000001).
+ */
+export async function postSale(
+  db: Db, ctx: Ctx, role: Role, input: SaleInput, numbering?: () => Promise<string>,
+): Promise<string> {
   if (!can(role, 'sale.create')) throw new NeedsApproval('আপনার বিক্রির অনুমতি নেই / Not allowed to sell');
   if (!input.lines.length) throw new Error('কমপক্ষে একটি পণ্য দিন / Add at least one item');
 
@@ -62,15 +68,15 @@ export async function postSale(db: Db, ctx: Ctx, role: Role, input: SaleInput): 
   for (const l of input.lines) {
     const p = await db.getFirstAsync<ProductInfo>(
       `SELECT p.name, b.name AS brand, p.size, p.grade, p.color, p.min_price, iu.factor_to_base,
-              u.name_bn AS uom_name, u.must_be_whole
+              u.name_bn AS uom_name, u.name_en AS uom_name_en, u.must_be_whole
          FROM product p JOIN item_uom iu ON iu.product_id = p.id AND iu.uom_code = ?
          JOIN uom u ON u.code = iu.uom_code LEFT JOIN brand b ON b.id = p.brand_id
         WHERE p.id = ? AND p.active = 1`, [l.uom, l.productId],
     );
     if (!p) throw new Error('পণ্য বা একক পাওয়া যায়নি / Product or unit not found');
-    if (!(l.qty > 0)) throw new Error(`${p.name}: পরিমাণ দিন / Enter quantity`);
-    if (p.must_be_whole && !isWhole(l.qty)) throw new Error(`${p.name}: ${p.uom_name} ভগ্নাংশে হয় না / Must be whole`);
-    if (l.unitPrice < 0 || (l.lineDiscount ?? 0) < 0) throw new Error('দাম/ছাড় ঋণাত্মক হতে পারে না');
+    if (!(l.qty > 0)) throw new Error(`${p.name}: পরিমাণ দিন / ${p.name}: enter a quantity`);
+    if (p.must_be_whole && !isWhole(l.qty)) throw new Error(`${p.name}: ${p.uom_name} ভগ্নাংশে হয় না / ${p.name}: ${p.uom_name_en} must be a whole number`);
+    if (l.unitPrice < 0 || (l.lineDiscount ?? 0) < 0) throw new Error('দাম/ছাড় ঋণাত্মক হতে পারে না / Price and discount cannot be negative');
     infos.push(p);
   }
 
@@ -85,7 +91,7 @@ export async function postSale(db: Db, ctx: Ctx, role: Role, input: SaleInput): 
   input.lines.forEach((l, i) => {
     const qtyBase = toBaseMilli(l.qty, infos[i].factor_to_base);
     if (effectiveBasePrice(totals.lines[i].total, qtyBase) < infos[i].min_price && !can(role, 'sale.below_min_price')) {
-      throw new NeedsApproval(`${infos[i].name}: সর্বনিম্ন দামের নিচে / Below minimum price`);
+      throw new NeedsApproval(`${infos[i].name}: সর্বনিম্ন দামের নিচে / ${infos[i].name}: below the minimum price`);
     }
   });
 
@@ -120,9 +126,13 @@ export async function postSale(db: Db, ctx: Ctx, role: Role, input: SaleInput): 
   let docNo = '';
 
   await db.withTransactionAsync(async () => {
-    const seq = Number((await getSetting(db, 'memo_seq')) ?? '0') + 1;
-    await setSetting(db, 'memo_seq', String(seq));
-    docNo = docNumber((await getSetting(db, SETTING.devicePrefix)) ?? 'A', seq);
+    if (numbering) {
+      docNo = await numbering();
+    } else {
+      const seq = Number((await getSetting(db, 'memo_seq')) ?? '0') + 1;
+      await setSetting(db, 'memo_seq', String(seq));
+      docNo = docNumber((await getSetting(db, SETTING.devicePrefix)) ?? 'A', seq);
+    }
 
     await db.runAsync(
       `INSERT INTO sales_document (id, tenant_id, branch_id, doc_type, doc_no, customer_id, walkin_name, walkin_phone,
@@ -273,7 +283,7 @@ export interface SaleDoc {
 }
 
 export interface SaleLine {
-  line_no: number; description: string; uom_name: string; qty: number; unit_price: number; line_discount: number;
+  line_no: number; description: string; uom_name: string; uom_en: string; qty: number; unit_price: number; line_discount: number;
   memo_discount_share: number; line_total: number;
 }
 
@@ -291,7 +301,8 @@ export async function getSale(db: Db, id: string) {
   );
   if (!doc) return null;
   const lines = await db.getAllAsync<SaleLine>(
-    'SELECT * FROM sales_line WHERE doc_id = ? ORDER BY line_no', [id],
+    `SELECT sl.*, u.name_en AS uom_en FROM sales_line sl JOIN uom u ON u.code = sl.uom_code
+      WHERE sl.doc_id = ? ORDER BY sl.line_no`, [id],
   );
   const payments = await db.getAllAsync<SalePayment>(
     `SELECT method, amount, trx_id, direction FROM payment WHERE source_type = 'sales_document' AND source_id = ?
@@ -344,8 +355,8 @@ export async function salesSummary(db: Db, date: string, salesmanId?: string) {
 
 /** Price per unit for a product line: the unit's own price, else base price x factor. */
 export async function productUnits(db: Db, productId: string) {
-  return db.getAllAsync<{ uom_code: string; name_bn: string; factor_to_base: number; price: number; must_be_whole: number }>(
-    `SELECT iu.uom_code, u.name_bn, iu.factor_to_base, u.must_be_whole,
+  return db.getAllAsync<{ uom_code: string; name_bn: string; name_en: string; factor_to_base: number; price: number; must_be_whole: number }>(
+    `SELECT iu.uom_code, u.name_bn, u.name_en, iu.factor_to_base, u.must_be_whole,
             COALESCE(iu.sale_price, CAST(ROUND(p.sale_price * iu.factor_to_base) AS INTEGER)) AS price
        FROM item_uom iu JOIN uom u ON u.code = iu.uom_code JOIN product p ON p.id = iu.product_id
       WHERE iu.product_id = ? ORDER BY iu.factor_to_base`, [productId],

@@ -17,14 +17,14 @@ test('PIN check locks after 5 wrong attempts', async () => {
   const { db, ownerId } = await setup();
   const t = 1_000_000;
   for (let i = 0; i < 4; i++) {
-    const r = await repo.verifyPin(db, ownerId, '0000', hash, t);
+    const r = await repo.verifyPin(db, ownerId, '00000', hash, t);
     assert.equal(r.ok, false);
   }
-  const fifth = await repo.verifyPin(db, ownerId, '0000', hash, t);
+  const fifth = await repo.verifyPin(db, ownerId, '00000', hash, t);
   assert.equal(fifth.ok === false && fifth.reason, 'locked');
-  const blocked = await repo.verifyPin(db, ownerId, '1234', hash, t + 1000);
+  const blocked = await repo.verifyPin(db, ownerId, '12345', hash, t + 1000);
   assert.equal(blocked.ok, false);
-  const later = await repo.verifyPin(db, ownerId, '1234', hash, t + 61_000);
+  const later = await repo.verifyPin(db, ownerId, '12345', hash, t + 61_000);
   assert.equal(later.ok, true);
 });
 
@@ -104,7 +104,11 @@ test('baki: opening due, payment, reversal, balances', async () => {
 
 test('staff user creation and owner-only rule', async () => {
   const { db, ctx } = await setup();
-  await repo.createUser(db, ctx, { name: 'Karim', phone: '', role: 'salesman', pin: '5555' }, hash, 'salt2');
-  await assert.rejects(repo.createUser(db, ctx, { name: 'X', phone: '', role: 'owner', pin: '1' }, hash, 's'));
+  await repo.createUser(db, ctx, { name: 'Karim', phone: '+880 1712-345678', role: 'salesman', pin: '55555' }, hash, 'salt2');
+  await assert.rejects(repo.createUser(db, ctx, { name: 'X', phone: '01812345678', role: 'owner', pin: '11111' }, hash, 's'));
+  await assert.rejects(repo.createUser(db, ctx, { name: 'Y', phone: '01812345678', role: 'salesman', pin: '1234' }, hash, 's'), /5 digits/);
+  await assert.rejects(repo.createUser(db, ctx, { name: 'Z', phone: '', role: 'salesman', pin: '12345' }, hash, 's'), /mobile/);
+  await assert.rejects(repo.createUser(db, ctx, { name: 'Dup', phone: '01712345678', role: 'manager', pin: '12345' }, hash, 's'), /already belongs/);
+  assert.equal((await repo.findUserByPhone(db, '8801712345678'))?.name, 'Karim');
   assert.equal((await repo.listUsers(db)).length, 2);
 });

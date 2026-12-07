@@ -6,16 +6,22 @@ import {
   Text, TextInput, View, type StyleProp, type TextInputProps, type TextProps, type TextStyle, type ViewStyle,
 } from 'react-native';
 import Animated, {
-  Easing, FadeIn, FadeInUp, FadeOut, FadeOutUp, useAnimatedReaction, useAnimatedStyle, useReducedMotion,
-  useSharedValue, withSpring, withTiming,
+  Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { color, radius, space, spring, type, type TypeVariant } from './theme';
+import { color, motion, radius, space, textStyle, type TypeVariant } from './theme';
+import { translate, useLang } from '@/i18n';
 
-export { color, font, radius, space, type } from './theme';
+export { color, motion, radius, space, textStyle } from './theme';
+
+/** Text style for the current language (font family differs for Bangla). */
+export function useTextStyle() {
+  const lang = useLang();
+  return (v: TypeVariant) => textStyle(v, lang);
+}
 export type IconName = keyof typeof Ionicons.glyphMap;
 
 // ---------------------------------------------------------------- text
@@ -23,29 +29,30 @@ export type IconName = keyof typeof Ionicons.glyphMap;
 export function T({
   v = 'body', c, style, ...props
 }: TextProps & { v?: TypeVariant; c?: string; style?: StyleProp<TextStyle> }) {
-  return <Text {...props} style={[type[v], { color: c ?? color.ink }, style]} />;
+  const lang = useLang();
+  return <Text {...props} style={[textStyle(v, lang), { color: c ?? color.ink }, style]} />;
 }
 
 // ---------------------------------------------------------------- press feedback
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-/** Pressable that sinks slightly under the finger. Used by every tappable surface. */
+/** Pressable that dims briefly under the finger. Used by every tappable surface. */
 export function Tap({
-  children, onPress, onLongPress, style, scaleTo = 0.97, haptic = false, disabled, accessibilityLabel,
+  children, onPress, onLongPress, style, haptic = false, disabled, accessibilityLabel,
 }: {
   children: ReactNode; onPress?: () => void; onLongPress?: () => void; style?: StyleProp<ViewStyle>;
-  scaleTo?: number; haptic?: boolean; disabled?: boolean; accessibilityLabel?: string;
+  haptic?: boolean; disabled?: boolean; accessibilityLabel?: string;
 }) {
   const s = useSharedValue(1);
-  const a = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
+  const a = useAnimatedStyle(() => ({ opacity: s.value }));
   return (
     <AnimatedPressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       disabled={disabled}
-      onPressIn={() => { s.set(withSpring(scaleTo, spring)); }}
-      onPressOut={() => { s.set(withSpring(1, spring)); }}
+      onPressIn={() => { s.set(withTiming(0.6, { duration: motion.press })); }}
+      onPressOut={() => { s.set(withTiming(1, { duration: motion.fast })); }}
       onPress={() => {
         if (haptic) Haptics.selectionAsync().catch(() => {});
         onPress?.();
@@ -105,7 +112,7 @@ export function IconButton({
   icon, onPress, tone = color.ink, bg = 'transparent', size = 22, label,
 }: { icon: IconName; onPress: () => void; tone?: string; bg?: string; size?: number; label: string }) {
   return (
-    <Tap onPress={onPress} scaleTo={0.9} accessibilityLabel={label}
+    <Tap onPress={onPress} accessibilityLabel={label}
       style={{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: bg }}>
       <Ionicons name={icon} size={size} color={tone} />
     </Tap>
@@ -118,6 +125,7 @@ export function Field({
   label, hint, icon, style, suffix, ...props
 }: TextInputProps & { label?: string; hint?: string; icon?: IconName; suffix?: string; style?: StyleProp<ViewStyle> }) {
   const [focused, setFocused] = useState(false);
+  const ts = useTextStyle();
   return (
     <View style={[{ marginBottom: space.md }, style]}>
       {label ? <T v="label" c={color.inkSoft} style={{ marginBottom: 6 }}>{label}</T> : null}
@@ -125,7 +133,7 @@ export function Field({
         style={{
           flexDirection: 'row', alignItems: 'center', backgroundColor: color.surface, borderRadius: radius.md,
           borderWidth: 1.5, borderColor: focused ? color.cobalt : color.line, paddingHorizontal: 14,
-          minHeight: 52, transitionProperty: 'borderColor', transitionDuration: 160,
+          minHeight: 52, transitionProperty: 'borderColor', transitionDuration: motion.fast,
         }}
       >
         {icon ? <Ionicons name={icon} size={18} color={focused ? color.cobalt : color.faint} style={{ marginRight: 8 }} /> : null}
@@ -134,7 +142,7 @@ export function Field({
           {...props}
           onFocus={(e) => { setFocused(true); props.onFocus?.(e); }}
           onBlur={(e) => { setFocused(false); props.onBlur?.(e); }}
-          style={[type.body, { flex: 1, color: color.ink, paddingVertical: 10 }, props.multiline && { minHeight: 72, textAlignVertical: 'top' }]}
+          style={[ts('body'), { flex: 1, color: color.ink, paddingVertical: 10 }, props.multiline && { minHeight: 72, textAlignVertical: 'top' }]}
         />
         {suffix ? <T v="caption" c={color.muted}>{suffix}</T> : null}
       </Animated.View>
@@ -143,6 +151,112 @@ export function Field({
   );
 }
 
+function PinCells({ value, length, error, activeAt, reveal }: {
+  value: string; length: number; error?: boolean; activeAt: number | null; reveal?: boolean;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 10 }}>
+      {Array.from({ length }, (_, i) => {
+        const filled = i < value.length;
+        return (
+          <Animated.View key={i} style={{
+            flex: 1, height: 56, borderRadius: radius.md, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center',
+            backgroundColor: color.surface,
+            borderColor: error ? color.khata : i === activeAt ? color.cobalt : filled ? color.lineStrong : color.line,
+            transitionProperty: 'borderColor', transitionDuration: motion.fast,
+          }}>
+            {filled && reveal ? <T v="title" c={error ? color.khata : color.ink} style={{ fontSize: 22, lineHeight: 28 }}>{value[i]}</T>
+              : filled ? <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: error ? color.khata : color.ink }} /> : null}
+          </Animated.View>
+        );
+      })}
+    </View>
+  );
+}
+
+/**
+ * Fixed-length PIN entry shown as boxes, typed with the phone's number keyboard.
+ * The real input lies invisibly over the boxes, so a tap on them always opens the keyboard.
+ * `reveal` shows the digits (when choosing a new PIN); otherwise each digit is a dot.
+ */
+export function PinBoxes({
+  value, onChange, length = 5, onComplete, error, autoFocus, reveal,
+}: {
+  value: string; onChange: (v: string) => void; length?: number; onComplete?: (v: string) => void;
+  error?: boolean; autoFocus?: boolean; reveal?: boolean;
+}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View>
+      <PinCells value={value} length={length} error={error} reveal={reveal} activeAt={focused ? Math.min(value.length, length - 1) : null} />
+      <TextInput
+        value={value}
+        autoFocus={autoFocus}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChangeText={(v) => {
+          const d = v.replace(/\D/g, '').slice(0, length);
+          onChange(d);
+          if (d.length === length) onComplete?.(d);
+        }}
+        keyboardType="number-pad"
+        inputMode="numeric"
+        maxLength={length}
+        caretHidden
+        contextMenuHidden
+        autoComplete="off"
+        importantForAutofill="no"
+        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.02, color: 'transparent' }}
+      />
+    </View>
+  );
+}
+
+const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'] as const;
+
+/** PIN boxes with an on-screen number pad, for the unlock screen (no system keyboard needed). */
+export function PinPad({
+  value, onChange, length = 5, onComplete, error, disabled,
+}: {
+  value: string; onChange: (v: string) => void; length?: number; onComplete?: (v: string) => void;
+  error?: boolean; disabled?: boolean;
+}) {
+  const lang = useLang();
+  const press = (k: string) => {
+    if (disabled) return;
+    if (k === 'del') return onChange(value.slice(0, -1));
+    if (value.length >= length) return;
+    const next = value + k;
+    onChange(next);
+    if (next.length === length) onComplete?.(next);
+  };
+  return (
+    <View>
+      <PinCells value={value} length={length} error={error} activeAt={Math.min(value.length, length - 1)} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: space.xl, rowGap: 10 }}>
+        {PAD_KEYS.map((k, i) => (
+          <View key={i} style={{ width: '33.333%', paddingHorizontal: 5 }}>
+            {k === '' ? <View style={{ height: 60 }} /> : (
+              <Tap haptic disabled={disabled} onPress={() => press(k)} onLongPress={k === 'del' ? () => onChange('') : undefined}
+                accessibilityLabel={k === 'del' ? 'Delete' : k}
+                style={{
+                  height: 60, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
+                  backgroundColor: k === 'del' ? 'transparent' : color.surface,
+                  borderWidth: k === 'del' ? 0 : 1, borderColor: color.line,
+                }}>
+                {k === 'del' ? <Ionicons name="backspace-outline" size={26} color={color.inkSoft} />
+                  : <T v="title" style={{ fontSize: 24, lineHeight: 30 }}>{lang === 'bn' ? toBanglaDigit(k) : k}</T>}
+              </Tap>
+            )}
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const toBanglaDigit = (d: string) => '০১২৩৪৫৬৭৮৯'[Number(d)];
+
 /** Pill options with an animated fill. */
 export function Segmented<V extends string>({
   options, value, onChange, scroll = false, tone = color.cobalt,
@@ -150,12 +264,12 @@ export function Segmented<V extends string>({
   const items = options.map((o) => {
     const on = o.value === value;
     return (
-      <Tap key={o.value} haptic onPress={() => onChange(o.value)} scaleTo={0.94}>
+      <Tap key={o.value} haptic onPress={() => onChange(o.value)}>
         <Animated.View style={{
           flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38,
           borderRadius: radius.pill, borderWidth: 1, borderColor: on ? tone : color.line,
           backgroundColor: on ? tone : color.surface,
-          transitionProperty: ['backgroundColor', 'borderColor'], transitionDuration: 180,
+          transitionProperty: ['backgroundColor', 'borderColor'], transitionDuration: motion.fast,
         }}>
           {o.icon ? <Ionicons name={o.icon} size={15} color={on ? '#fff' : color.inkSoft} /> : null}
           <T v="label" c={on ? '#fff' : color.inkSoft}>{o.label}</T>
@@ -211,7 +325,7 @@ export function Row({
     </View>
   );
   if (!onPress) return body;
-  return <Tap onPress={onPress} scaleTo={0.985}>{body}</Tap>;
+  return <Tap onPress={onPress}>{body}</Tap>;
 }
 
 export function IconTile({ icon, tone = color.cobalt, size = 38 }: { icon: IconName; tone?: string; size?: number }) {
@@ -254,7 +368,7 @@ export function Notice({ text, tone = 'error' }: { text: string | null; tone?: '
     ok: [color.ledger, color.ledgerSoft, 'checkmark-circle'], warn: [color.amber, color.amberSoft, 'warning'],
   }[tone] as [string, string, IconName];
   return (
-    <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(120)}
+    <Animated.View entering={FadeIn.duration(motion.fast)} exiting={FadeOut.duration(motion.fast)}
       style={{ flexDirection: 'row', gap: 10, backgroundColor: p[1], padding: 12, borderRadius: radius.md, marginBottom: space.md }}>
       <Ionicons name={p[2]} size={20} color={p[0]} />
       <T v="label" c={p[0]} style={{ flex: 1 }}>{text}</T>
@@ -333,20 +447,23 @@ export function TabHeader({ title, subtitle, right }: { title: string; subtitle?
 export function SearchBar({ value, onChangeText, placeholder, autoFocus }: {
   value: string; onChangeText: (v: string) => void; placeholder: string; autoFocus?: boolean;
 }) {
+  const ts = useTextStyle();
+  const lang = useLang();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: color.surface, borderRadius: radius.md, borderWidth: 1, borderColor: color.line, paddingHorizontal: 12, height: 48, marginBottom: space.md }}>
       <Ionicons name="search" size={18} color={color.faint} />
       <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={color.faint}
-        autoFocus={autoFocus} returnKeyType="search" style={[type.body, { flex: 1, marginLeft: 8, color: color.ink }]} />
-      {value ? <IconButton icon="close-circle" tone={color.faint} size={18} label="মুছুন" onPress={() => onChangeText('')} /> : null}
+        autoFocus={autoFocus} returnKeyType="search" style={[ts('body'), { flex: 1, marginLeft: 8, color: color.ink }]} />
+      {value ? <IconButton icon="close-circle" tone={color.faint} size={18} label={translate(lang, 'common.clear')} onPress={() => onChangeText('')} /> : null}
     </View>
   );
 }
 
 export function NoAccess() {
+  const lang = useLang();
   return (
     <View style={{ flex: 1, backgroundColor: color.glaze, justifyContent: 'center' }}>
-      <EmptyState icon="lock-closed" title="এই কাজের অনুমতি নেই" body="মালিক বা ম্যানেজারকে বলুন আপনার রোল পরিবর্তন করতে।" />
+      <EmptyState icon="lock-closed" title={translate(lang, 'noAccess.title')} body={translate(lang, 'noAccess.body')} />
     </View>
   );
 }
@@ -357,6 +474,7 @@ export function Sheet({ visible, onClose, title, children, tall }: {
   visible: boolean; onClose: () => void; title?: string; children: ReactNode; tall?: boolean;
 }) {
   const insets = useSafeAreaInsets();
+  const lang = useLang();
   const [mounted, setMounted] = useState(visible);
   const y = useSharedValue(800);
   const fade = useSharedValue(0);
@@ -365,11 +483,11 @@ export function Sheet({ visible, onClose, title, children, tall }: {
   useEffect(() => {
     if (!mounted) return;
     if (visible) {
-      y.set(withSpring(0, { damping: 22, stiffness: 240 }));
-      fade.set(withTiming(1, { duration: 200 }));
+      y.set(withTiming(0, { duration: motion.sheet, easing: Easing.out(Easing.cubic) }));
+      fade.set(withTiming(1, { duration: motion.base }));
     } else {
-      fade.set(withTiming(0, { duration: 180 }));
-      y.set(withTiming(800, { duration: 220, easing: Easing.in(Easing.quad) }, (done) => {
+      fade.set(withTiming(0, { duration: motion.fast }));
+      y.set(withTiming(800, { duration: motion.base, easing: Easing.in(Easing.cubic) }, (done) => {
         if (done) scheduleOnRN(setMounted, false);
       }));
     }
@@ -382,7 +500,7 @@ export function Sheet({ visible, onClose, title, children, tall }: {
     <Modal transparent visible statusBarTranslucent navigationBarTranslucent onRequestClose={onClose} animationType="none">
       <KeyboardAvoidingView style={{ flex: 1, justifyContent: 'flex-end' }} behavior="padding">
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: color.scrim }, scrimStyle]}>
-          <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="বন্ধ করুন" />
+          <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel={translate(lang, 'common.close')} />
         </Animated.View>
         <Animated.View style={[{
           backgroundColor: color.glaze, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl,
@@ -394,7 +512,7 @@ export function Sheet({ visible, onClose, title, children, tall }: {
           {title ? (
             <View style={[st.row, { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }]}>
               <T v="title">{title}</T>
-              <IconButton icon="close" label="বন্ধ করুন" onPress={onClose} bg={color.surface} />
+              <IconButton icon="close" label={translate(lang, 'common.close')} onPress={onClose} bg={color.surface} />
             </View>
           ) : null}
           <View style={{ paddingHorizontal: space.lg, flexShrink: 1 }}>{children}</View>
@@ -428,7 +546,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={show}>
       {children}
       {toast ? (
-        <Animated.View key={toast.id} entering={FadeInUp.springify().damping(18)} exiting={FadeOutUp.duration(180)}
+        <Animated.View key={toast.id} entering={FadeIn.duration(motion.fast)} exiting={FadeOut.duration(motion.fast)}
           pointerEvents="none"
           style={{ position: 'absolute', top: insets.top + 8, left: 16, right: 16, backgroundColor: bg, borderRadius: radius.lg, paddingVertical: 12, paddingHorizontal: 16, flexDirection: 'row', gap: 10, alignItems: 'center', elevation: 6, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } }}>
           <Ionicons name={icon} size={22} color="#fff" />
@@ -437,24 +555,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       ) : null}
     </ToastCtx.Provider>
   );
-}
-
-// ---------------------------------------------------------------- count-up number
-
-/** Rolls a number up to its new value. Respects the system "reduce motion" setting. */
-export function CountUp({ value, format, v = 'hero', c, style }: {
-  value: number; format: (n: number) => string; v?: TypeVariant; c?: string; style?: StyleProp<TextStyle>;
-}) {
-  const reduce = useReducedMotion();
-  const n = useSharedValue(0);
-  const [shown, setShown] = useState(reduce ? value : 0);
-  useEffect(() => {
-    n.set(reduce ? value : withTiming(value, { duration: 900, easing: Easing.out(Easing.cubic) }));
-  }, [value, reduce, n]);
-  useAnimatedReaction(() => Math.round(n.value / 100) * 100, (cur, prev) => {
-    if (cur !== prev) scheduleOnRN(setShown, cur);
-  });
-  return <T v={v} c={c} style={style} numberOfLines={1} adjustsFontSizeToFit>{format(reduce ? value : shown)}</T>;
 }
 
 /** One row of a grouped list rendered by a FlatList: rounds the first and last rows. */

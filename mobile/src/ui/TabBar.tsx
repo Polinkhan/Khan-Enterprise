@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { T, Tap, type IconName } from './kit';
-import { color } from './theme';
+import { color, motion } from './theme';
+import { useI18n, type StringKey } from '@/i18n';
 
-const TABS: Record<string, { label: string; icon: IconName; iconOn: IconName }> = {
-  home: { label: 'হোম', icon: 'home-outline', iconOn: 'home' },
-  sales: { label: 'মেমো', icon: 'receipt-outline', iconOn: 'receipt' },
-  products: { label: 'স্টক', icon: 'cube-outline', iconOn: 'cube' },
-  customers: { label: 'খাতা', icon: 'book-outline', iconOn: 'book' },
+const TABS: Record<string, { label: StringKey; icon: IconName; iconOn: IconName }> = {
+  home: { label: 'tab.home', icon: 'home-outline', iconOn: 'home' },
+  sales: { label: 'tab.memos', icon: 'receipt-outline', iconOn: 'receipt' },
+  products: { label: 'tab.stock', icon: 'cube-outline', iconOn: 'cube' },
+  customers: { label: 'tab.ledger', icon: 'book-outline', iconOn: 'book' },
 };
 
 const PILL_W = 60;
@@ -22,6 +23,7 @@ const SLOTS = 5; // four tabs + the centre memo button
 /** Bottom bar: four tabs with a sliding highlight, and a raised button in the middle for a new memo. */
 export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   const [width, setWidth] = useState(0);
   const slotW = width / SLOTS;
   const slotOf = (i: number) => (i < 2 ? i : i + 1);
@@ -29,7 +31,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
 
   useEffect(() => {
     if (!width) return;
-    x.set(withSpring(slotOf(state.index) * slotW + (slotW - PILL_W) / 2, { damping: 17, stiffness: 210, mass: 0.8 }));
+    x.set(withTiming(slotOf(state.index) * slotW + (slotW - PILL_W) / 2, { duration: motion.base, easing: Easing.out(Easing.cubic) }));
   }, [state.index, width, slotW, x]);
 
   const pill = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
@@ -40,7 +42,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
     if (!meta) return null;
     const focused = state.index === routeIdx;
     return (
-      <Tap key={route.key} scaleTo={0.9} accessibilityLabel={meta.label}
+      <Tap key={route.key} accessibilityLabel={t(meta.label)}
         style={{ width: slotW, alignItems: 'center', paddingTop: 8 }}
         onPress={() => {
           if (focused) return;
@@ -50,7 +52,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
         <View style={{ height: 32, justifyContent: 'center' }}>
           <Ionicons name={focused ? meta.iconOn : meta.icon} size={22} color={focused ? color.cobalt : color.muted} />
         </View>
-        <T v="micro" c={focused ? color.cobalt : color.muted} style={{ marginTop: 2, fontSize: 12 }}>{meta.label}</T>
+        <T v="micro" c={focused ? color.cobalt : color.muted} style={{ marginTop: 2, fontSize: 12 }}>{t(meta.label)}</T>
       </Tap>
     );
   };
@@ -74,7 +76,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
           {tab(0)}
           {tab(1)}
           <View style={{ width: slotW, alignItems: 'center' }}>
-            <Tap scaleTo={0.88} accessibilityLabel="নতুন মেমো"
+            <Tap accessibilityLabel={t('tab.newMemo')}
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
                 router.push('/sales/new');
@@ -87,7 +89,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
               }}>
               <Ionicons name="add" size={30} color="#fff" />
             </Tap>
-            <T v="micro" c={color.cobalt} style={{ marginTop: 2, fontSize: 12 }}>নতুন মেমো</T>
+            <T v="micro" c={color.cobalt} style={{ marginTop: 2, fontSize: 12 }}>{t('tab.newMemo')}</T>
           </View>
           {tab(2)}
           {tab(3)}

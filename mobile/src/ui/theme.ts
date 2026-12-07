@@ -28,31 +28,46 @@ export const color = {
   scrim: 'rgba(20,33,46,0.45)',
 } as const;
 
-export const font = {
-  light: 'HindSiliguri_300Light',
-  regular: 'HindSiliguri_400Regular',
-  medium: 'HindSiliguri_500Medium',
-  semibold: 'HindSiliguri_600SemiBold',
-  bold: 'HindSiliguri_700Bold',
-} as const;
+// Inter for English: neutral, highly legible UI sans. Hind Siliguri for Bangla, which Inter lacks.
+type Weight = 'regular' | 'medium' | 'semibold' | 'bold';
+const FONTS: Record<'en' | 'bn', Record<Weight, string>> = {
+  en: { regular: 'Inter_400Regular', medium: 'Inter_500Medium', semibold: 'Inter_600SemiBold', bold: 'Inter_700Bold' },
+  bn: { regular: 'HindSiliguri_400Regular', medium: 'HindSiliguri_500Medium', semibold: 'HindSiliguri_600SemiBold', bold: 'HindSiliguri_700Bold' },
+};
 
-// Type scale (modular, ~1.25). Bangla glyphs sit tall, so line heights are generous.
-export const type = {
-  hero: { fontFamily: font.bold, fontSize: 40, lineHeight: 50 },
-  display: { fontFamily: font.bold, fontSize: 28, lineHeight: 38 },
-  title: { fontFamily: font.semibold, fontSize: 22, lineHeight: 32 },
-  heading: { fontFamily: font.semibold, fontSize: 18, lineHeight: 26 },
-  body: { fontFamily: font.regular, fontSize: 16, lineHeight: 24 },
-  bodyStrong: { fontFamily: font.semibold, fontSize: 16, lineHeight: 24 },
-  label: { fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
-  caption: { fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  micro: { fontFamily: font.medium, fontSize: 11, lineHeight: 15 },
-} as const;
+export function fontFor(lang: 'en' | 'bn', weight: Weight = 'regular'): string {
+  return FONTS[lang][weight];
+}
 
-export type TypeVariant = keyof typeof type;
+// Type scale. Bangla glyphs sit taller, so they get more line height.
+const SCALE = {
+  hero: { size: 36, weight: 'bold' },
+  display: { size: 26, weight: 'bold' },
+  title: { size: 20, weight: 'semibold' },
+  heading: { size: 17, weight: 'semibold' },
+  body: { size: 15, weight: 'regular' },
+  bodyStrong: { size: 15, weight: 'semibold' },
+  label: { size: 13, weight: 'medium' },
+  caption: { size: 12.5, weight: 'regular' },
+  micro: { size: 11, weight: 'medium' },
+} as const satisfies Record<string, { size: number; weight: Weight }>;
+
+export type TypeVariant = keyof typeof SCALE;
+
+export function textStyle(v: TypeVariant, lang: 'en' | 'bn') {
+  const { size, weight } = SCALE[v];
+  const lh = lang === 'bn' ? 1.5 : v === 'hero' || v === 'display' ? 1.2 : 1.4;
+  return {
+    fontFamily: fontFor(lang, weight),
+    fontSize: size,
+    lineHeight: Math.round(size * lh),
+    letterSpacing: lang === 'en' && (v === 'hero' || v === 'display') ? -0.5 : 0,
+  };
+}
+
 
 export const radius = { sm: 8, md: 12, lg: 16, xl: 24, pill: 999 } as const;
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
 
-export const spring = { damping: 18, stiffness: 220, mass: 0.9 } as const;
-export const springSoft = { damping: 20, stiffness: 160 } as const;
+// Motion: short, ease-out, no overshoot. Durations in ms.
+export const motion = { press: 90, fast: 150, base: 200, sheet: 240 } as const;

@@ -3,6 +3,7 @@
 
 import type { Role } from '../domain/permissions.ts';
 import { toBaseMilli, movingAverage } from '../domain/quantity.ts';
+import { isValidPin, normalizeBdPhone } from '../domain/phone.ts';
 
 type Bind = (string | number | null)[];
 export interface Db {
@@ -84,6 +85,7 @@ export interface SetupInput {
   ownerName: string;
   ownerPin: string;
   devicePrefix: string;
+  lang?: 'en' | 'bn';
 }
 
 export async function isSetupDone(db: Db): Promise<boolean> {
@@ -93,6 +95,10 @@ export async function isSetupDone(db: Db): Promise<boolean> {
 export async function runFirstSetup(
   db: Db, input: SetupInput, newId: () => string, hash: HashFn, salt: string,
 ): Promise<string> {
+  if (!isValidPin(input.ownerPin)) throw new Error('পিন ৫ সংখ্যার হতে হবে / PIN must be 5 digits');
+  const ownerPhone = normalizeBdPhone(input.phone);
+  if (!ownerPhone) throw new Error('মোবাইল নম্বর ঠিক নেই / Enter a valid mobile number');
+  input = { ...input, phone: ownerPhone };
   const tenantId = newId();
   const branchId = newId();
   const deviceId = newId();
@@ -105,8 +111,8 @@ export async function runFirstSetup(
       [SETTING.tenantId, tenantId], [SETTING.branchId, branchId], [SETTING.deviceId, deviceId],
       [SETTING.devicePrefix, input.devicePrefix.toUpperCase()], [SETTING.shopLocationId, locationId],
       [SETTING.shopNameBn, input.shopNameBn], [SETTING.shopNameEn, input.shopNameEn],
-      [SETTING.shopAddress, input.address], [SETTING.shopPhone, input.phone], [SETTING.lang, 'bn'],
-      [SETTING.memoFooter, 'বিক্রিত মাল ফেরত নেওয়া হয় না'],
+      [SETTING.shopAddress, input.address], [SETTING.shopPhone, input.phone], [SETTING.lang, input.lang ?? 'en'],
+      [SETTING.memoFooter, 'বিক্রিত মাল ফেরত নেওয়া হয় না'], // printed memos are always Bangla
     ];
     for (const [k, v] of s) await setSetting(db, k, v);
     await db.runAsync(
@@ -114,9 +120,9 @@ export async function runFirstSetup(
       [locationId, tenantId, branchId],
     );
     await db.runAsync(
-      `INSERT INTO app_user (id, tenant_id, name, phone, role, pin_salt, pin_hash, created_at)
-       VALUES (?, ?, ?, ?, 'owner', ?, ?, ?)`,
-      [ownerId, tenantId, input.ownerName, input.phone, salt, pinHash, ts],
+      `INSERT INTO app_user (id, tenant_id, name, phone, role, pin_salt, pin_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'owner', ?, ?, ?, ?)`,
+      [ownerId, tenantId, input.ownerName, input.phone, salt, pinHash, ts, ts],
     );
     await audit(db, { tenantId, branchId, userId: ownerId, deviceId, newId }, 'setup', 'tenant', tenantId, null, {
       shop: input.shopNameEn,
@@ -140,18 +146,28 @@ export async function listUsers(db: Db): Promise<UserRow[]> {
   );
 }
 
+export async function getUser(db: Db, id: string): Promise<UserRow | null> {
+  return db.getFirstAsync<UserRow>('SELECT id, name, phone, role, active, locked_until FROM app_user WHERE id = ?', [id]);
+}
+
 export async function createUser(
   db: Db, ctx: Ctx, input: { name: string; phone: string; role: Role; pin: string },
   hash: HashFn, salt: string,
 ): Promise<string> {
-  if (input.role === 'owner') throw new Error('Only one owner is created at setup');
+  if (input.role === 'owner') throw new Error('মালিক শুধু সেটআপে তৈরি হয় / Only one owner is created at setup');
+  if (!isValidPin(input.pin)) throw new Error('পিন ৫ সংখ্যার হতে হবে / PIN must be 5 digits');
+  const phone = normalizeBdPhone(input.phone);
+  if (!phone) throw new Error('সঠিক মোবাইল নম্বর দিন, এটা দিয়েই লগইন হবে / Enter a valid mobile number; it is used to sign in');
+  const taken = await db.getFirstAsync<{ name: string }>('SELECT name FROM app_user WHERE phone = ?', [phone]);
+  if (taken) throw new Error(`এই নম্বর ${taken.name}-এর নামে আছে / This mobile number already belongs to ${taken.name}`);
+  input = { ...input, phone };
   const id = ctx.newId();
   const pinHash = await hash(salt + input.pin);
   await db.withTransactionAsync(async () => {
     await db.runAsync(
-      `INSERT INTO app_user (id, tenant_id, name, phone, role, pin_salt, pin_hash, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, ctx.tenantId, input.name, input.phone || null, input.role, salt, pinHash, now(ctx)],
+      `INSERT INTO app_user (id, tenant_id, name, phone, role, pin_salt, pin_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, ctx.tenantId, input.name, input.phone || null, input.role, salt, pinHash, now(ctx), now(ctx)],
     );
     await audit(db, ctx, 'create', 'app_user', id, null, { name: input.name, role: input.role });
   });
@@ -160,7 +176,8 @@ export async function createUser(
 
 export async function setUserActive(db: Db, ctx: Ctx, userId: string, active: boolean): Promise<void> {
   await db.withTransactionAsync(async () => {
-    await db.runAsync(`UPDATE app_user SET active = ? WHERE id = ? AND role <> 'owner'`, [active ? 1 : 0, userId]);
+    await db.runAsync(`UPDATE app_user SET active = ?, updated_at = ? WHERE id = ? AND role <> 'owner'`,
+      [active ? 1 : 0, now(ctx), userId]);
     await audit(db, ctx, active ? 'activate' : 'deactivate', 'app_user', userId);
   });
 }
@@ -172,6 +189,12 @@ export type PinResult =
   | { ok: false; reason: 'wrong_pin' | 'locked' | 'inactive'; attemptsLeft?: number; lockedUntil?: number };
 
 /** Checks a PIN with lockout: after 5 wrong tries the user is locked, doubling each time (1, 2, 4… min). */
+export async function findUserByPhone(db: Db, phone: string): Promise<UserRow | null> {
+  const p = normalizeBdPhone(phone);
+  if (!p) return null;
+  return db.getFirstAsync<UserRow>('SELECT id, name, phone, role, active, locked_until FROM app_user WHERE phone = ?', [p]);
+}
+
 export async function verifyPin(db: Db, userId: string, pin: string, hash: HashFn, at = Date.now()): Promise<PinResult> {
   const u = await db.getFirstAsync<UserRow & { pin_salt: string; pin_hash: string; failed_attempts: number }>(
     'SELECT * FROM app_user WHERE id = ?', [userId],
@@ -234,8 +257,8 @@ async function findOrCreateNamed(db: Db, ctx: Ctx, table: 'brand' | 'category', 
 }
 
 export async function createProduct(db: Db, ctx: Ctx, p: ProductInput, shopLocationId: string): Promise<string> {
-  if (!p.name.trim()) throw new Error('Product name is required');
-  if (p.minPrice > p.salePrice) throw new Error('Minimum price cannot exceed sale price');
+  if (!p.name.trim()) throw new Error('পণ্যের নাম দিন / Product name is required');
+  if (p.minPrice > p.salePrice) throw new Error('সর্বনিম্ন দাম বিক্রয় মূল্যের বেশি হতে পারে না / Minimum price cannot exceed sale price');
   const id = ctx.newId();
   const ts = now(ctx);
   await db.withTransactionAsync(async () => {
@@ -255,7 +278,7 @@ export async function createProduct(db: Db, ctx: Ctx, p: ProductInput, shopLocat
     );
     for (const u of p.altUnits) {
       if (u.uom === p.baseUom) continue;
-      if (!(u.factorToBase > 0)) throw new Error(`Invalid factor for ${u.uom}`);
+      if (!(u.factorToBase > 0)) throw new Error(`${u.uom}: একক রূপান্তর ভুল / Invalid conversion for ${u.uom}`);
       await db.runAsync(
         'INSERT INTO item_uom (product_id, uom_code, factor_to_base, sale_price) VALUES (?, ?, ?, ?)',
         [id, u.uom, u.factorToBase, u.salePrice ?? null],
@@ -277,7 +300,7 @@ export async function createProduct(db: Db, ctx: Ctx, p: ProductInput, shopLocat
 
 export async function updateShopSettings(db: Db, ctx: Ctx, values: Partial<Record<keyof typeof SETTING, string>>) {
   const allowed: (keyof typeof SETTING)[] = ['shopNameBn', 'shopNameEn', 'shopAddress', 'shopPhone', 'memoFooter',
-    'memoExtra', 'memoPaper'];
+    'memoExtra', 'memoPaper', 'lang'];
   await db.withTransactionAsync(async () => {
     for (const k of allowed) {
       const v = values[k];
@@ -293,7 +316,7 @@ export async function updateShopSettings(db: Db, ctx: Ctx, values: Partial<Recor
 export async function updateProductPrices(
   db: Db, ctx: Ctx, productId: string, salePrice: number, minPrice: number,
 ): Promise<void> {
-  if (minPrice > salePrice) throw new Error('Minimum price cannot exceed sale price');
+  if (minPrice > salePrice) throw new Error('সর্বনিম্ন দাম বিক্রয় মূল্যের বেশি হতে পারে না / Minimum price cannot exceed sale price');
   await db.withTransactionAsync(async () => {
     const before = await db.getFirstAsync('SELECT sale_price, min_price FROM product WHERE id = ?', [productId]);
     await db.runAsync('UPDATE product SET sale_price = ?, min_price = ?, updated_at = ? WHERE id = ?', [
@@ -310,6 +333,7 @@ export interface ProductListRow {
   size: string | null;
   base_uom: string;
   uom_bn: string;
+  uom_en: string;
   sale_price: number;
   reorder_level: number;
   qty_base: number;
@@ -319,7 +343,7 @@ export interface ProductListRow {
 export async function listProducts(db: Db, search = '', onlyLow = false): Promise<ProductListRow[]> {
   const q = `%${search.trim()}%`;
   return db.getAllAsync<ProductListRow>(
-    `SELECT p.id, p.name, b.name AS brand, p.size, p.base_uom, u.name_bn AS uom_bn, p.sale_price, p.reorder_level,
+    `SELECT p.id, p.name, b.name AS brand, p.size, p.base_uom, u.name_bn AS uom_bn, u.name_en AS uom_en, p.sale_price, p.reorder_level,
             COALESCE(SUM(sb.qty_base), 0) AS qty_base, COALESCE(MAX(sb.avg_cost), 0) AS avg_cost
        FROM product p
        JOIN uom u ON u.code = p.base_uom
@@ -341,14 +365,14 @@ export interface ProductDetail extends ProductListRow {
   sku: string | null;
   barcode: string | null;
   category: string | null;
-  units: { uom_code: string; name_bn: string; factor_to_base: number; sale_price: number | null }[];
+  units: { uom_code: string; name_bn: string; name_en: string; factor_to_base: number; sale_price: number | null }[];
   movements: { id: string; movement_type: string; qty_base: number; unit_cost: number; reason: string | null;
     business_date: string; created_by_name: string | null; txn_uom: string | null; txn_qty: number | null }[];
 }
 
 export async function getProduct(db: Db, id: string): Promise<ProductDetail | null> {
   const p = await db.getFirstAsync<ProductDetail>(
-    `SELECT p.*, b.name AS brand, c.name AS category, u.name_bn AS uom_bn,
+    `SELECT p.*, b.name AS brand, c.name AS category, u.name_bn AS uom_bn, u.name_en AS uom_en,
             COALESCE((SELECT SUM(qty_base) FROM stock_balance WHERE product_id = p.id), 0) AS qty_base,
             COALESCE((SELECT MAX(avg_cost) FROM stock_balance WHERE product_id = p.id), 0) AS avg_cost
        FROM product p JOIN uom u ON u.code = p.base_uom
@@ -357,7 +381,7 @@ export async function getProduct(db: Db, id: string): Promise<ProductDetail | nu
   );
   if (!p) return null;
   p.units = await db.getAllAsync(
-    `SELECT iu.uom_code, u.name_bn, iu.factor_to_base, iu.sale_price
+    `SELECT iu.uom_code, u.name_bn, u.name_en, iu.factor_to_base, iu.sale_price
        FROM item_uom iu JOIN uom u ON u.code = iu.uom_code WHERE iu.product_id = ? ORDER BY iu.factor_to_base`, [id],
   );
   p.movements = await db.getAllAsync(
@@ -395,7 +419,7 @@ export interface MovementInput {
 /** Posts one stock movement and updates the balance cache. Must be called inside a transaction.
  *  Returns the movement id and the unit cost (poisha per base unit) it was valued at. */
 export async function postMovementInTxn(db: Db, ctx: Ctx, m: MovementInput): Promise<{ id: string; unitCost: number }> {
-  if (!(m.qty > 0)) throw new Error('Quantity must be positive');
+  if (!(m.qty > 0)) throw new Error('পরিমাণ শূন্যের বেশি হতে হবে / Quantity must be positive');
   const magnitude = toBaseMilli(m.qty, m.factor);
   const signed = OUTBOUND.has(m.type) ? -magnitude : magnitude;
   const bal = await db.getFirstAsync<{ qty_base: number; avg_cost: number }>(
@@ -406,7 +430,7 @@ export async function postMovementInTxn(db: Db, ctx: Ctx, m: MovementInput): Pro
   let unitCost = curAvg;
   let newAvg = curAvg;
   if (COST_SETTING.has(m.type)) {
-    if (m.unitCost == null || m.unitCost < 0) throw new Error('Unit cost is required');
+    if (m.unitCost == null || m.unitCost < 0) throw new Error('ক্রয়মূল্য দিন / Unit cost is required');
     unitCost = m.unitCost;
     newAvg = movingAverage(curQty, curAvg, magnitude, unitCost);
   }
@@ -431,7 +455,7 @@ export async function postMovementInTxn(db: Db, ctx: Ctx, m: MovementInput): Pro
 
 export async function postStockMovement(db: Db, ctx: Ctx, m: MovementInput): Promise<string> {
   if ((m.type === 'adjustment_in' || m.type === 'adjustment_out' || m.type === 'damage_out') && !m.reason?.trim()) {
-    throw new Error('A reason is required for adjustments');
+    throw new Error('সমন্বয়ের কারণ লিখুন / A reason is required for adjustments');
   }
   let id = '';
   await db.withTransactionAsync(async () => {
@@ -439,6 +463,31 @@ export async function postStockMovement(db: Db, ctx: Ctx, m: MovementInput): Pro
     await audit(db, ctx, 'stock_' + m.type, 'product', m.productId, null, m);
   });
   return id;
+}
+
+/**
+ * Recomputes the cached balance and moving-average cost for one product from its movements.
+ * Used after rows arrive from another phone, since their order may interleave with local ones.
+ */
+export async function rebuildStockBalance(db: Db, productId: string): Promise<void> {
+  const moves = await db.getAllAsync<{ location_id: string; qty_base: number; unit_cost: number; movement_type: string }>(
+    `SELECT location_id, qty_base, unit_cost, movement_type FROM stock_movement
+      WHERE product_id = ? ORDER BY created_at, id`, [productId],
+  );
+  const byLoc = new Map<string, { qty: number; avg: number }>();
+  for (const m of moves) {
+    const cur = byLoc.get(m.location_id) ?? { qty: 0, avg: 0 };
+    if (COST_SETTING.has(m.movement_type as MovementType)) cur.avg = movingAverage(cur.qty, cur.avg, m.qty_base, m.unit_cost);
+    cur.qty += m.qty_base;
+    byLoc.set(m.location_id, cur);
+  }
+  for (const [loc, v] of byLoc) {
+    await db.runAsync(
+      `INSERT INTO stock_balance (product_id, location_id, qty_base, avg_cost) VALUES (?, ?, ?, ?)
+       ON CONFLICT(product_id, location_id) DO UPDATE SET qty_base = excluded.qty_base, avg_cost = excluded.avg_cost`,
+      [productId, loc, v.qty, v.avg],
+    );
+  }
 }
 
 /** Nightly check: the cache must equal the sum of the ledger. Returns mismatched product ids. */
@@ -468,14 +517,14 @@ export interface PartyInput {
 }
 
 export async function createParty(db: Db, ctx: Ctx, p: PartyInput): Promise<string> {
-  if (!p.name.trim()) throw new Error('Name is required');
+  if (!p.name.trim()) throw new Error('নাম দিন / Name is required');
   const phone = p.phone.replace(/[^\d+]/g, '');
   const id = ctx.newId();
   const ts = now(ctx);
   await db.withTransactionAsync(async () => {
     if (phone) {
       const dup = await db.getFirstAsync<{ name: string }>('SELECT name FROM party WHERE phone = ?', [phone]);
-      if (dup) throw new Error(`This phone number already belongs to ${dup.name}`);
+      if (dup) throw new Error(`এই নম্বর ${dup.name}-এর নামে আছে / This phone number already belongs to ${dup.name}`);
     }
     await db.runAsync(
       `INSERT INTO party (id, tenant_id, kind, name, phone, address, note, credit_limit, consent_sms_at, owner_user_id,
@@ -576,7 +625,7 @@ export type PayMethod = 'cash' | 'bkash' | 'nagad' | 'rocket' | 'upay' | 'bank' 
 export async function receivePayment(
   db: Db, ctx: Ctx, input: { partyId: string; amount: number; method: PayMethod; trxId?: string; note?: string },
 ): Promise<string> {
-  if (!(input.amount > 0)) throw new Error('Amount must be more than zero');
+  if (!(input.amount > 0)) throw new Error('টাকার পরিমাণ শূন্যের বেশি হতে হবে / Amount must be more than zero');
   if (input.method !== 'cash' && input.method !== 'cheque' && input.method !== 'card' && !input.trxId?.trim()) {
     throw new Error('Transaction ID is required for mobile wallet / bank payments');
   }
@@ -604,8 +653,8 @@ export async function receivePayment(
 
 /** Adds a due manually (e.g. sale recorded before memos exist in the app). */
 export async function addDue(db: Db, ctx: Ctx, partyId: string, amount: number, note: string): Promise<void> {
-  if (!(amount > 0)) throw new Error('Amount must be more than zero');
-  if (!note.trim()) throw new Error('A note is required');
+  if (!(amount > 0)) throw new Error('টাকার পরিমাণ শূন্যের বেশি হতে হবে / Amount must be more than zero');
+  if (!note.trim()) throw new Error('নোট লিখুন / A note is required');
   const ts = now(ctx);
   await db.withTransactionAsync(async () => {
     await db.runAsync(
@@ -619,7 +668,7 @@ export async function addDue(db: Db, ctx: Ctx, partyId: string, amount: number, 
 
 /** Cancels a ledger entry by posting its mirror image. The original stays visible. */
 export async function reverseLedgerEntry(db: Db, ctx: Ctx, entryId: string, reason: string): Promise<void> {
-  if (!reason.trim()) throw new Error('A reason is required');
+  if (!reason.trim()) throw new Error('কারণ লিখুন / A reason is required');
   await db.withTransactionAsync(async () => {
     const e = await db.getFirstAsync<{ party_id: string; debit: number; credit: number; entry_type: string;
       source_type: string | null; from_memo: number }>(
@@ -628,13 +677,13 @@ export async function reverseLedgerEntry(db: Db, ctx: Ctx, entryId: string, reas
                         AND p.source_type = 'sales_document') AS from_memo
          FROM ledger_entry l WHERE l.id = ?`, [entryId],
     );
-    if (!e) throw new Error('Entry not found');
-    if (e.entry_type === 'reversal') throw new Error('A reversal cannot be reversed');
+    if (!e) throw new Error('এন্ট্রি পাওয়া যায়নি / Entry not found');
+    if (e.entry_type === 'reversal') throw new Error('বাতিল এন্ট্রি আবার বাতিল করা যায় না / A reversal cannot be reversed');
     if (e.entry_type === 'sale' || e.source_type === 'payment' && e.from_memo) {
       throw new Error('মেমোর এন্ট্রি মেমো বাতিল করে ঠিক করুন / Cancel the memo instead');
     }
     const already = await db.getFirstAsync('SELECT 1 FROM ledger_entry WHERE reverses_entry_id = ?', [entryId]);
-    if (already) throw new Error('This entry is already reversed');
+    if (already) throw new Error('এই এন্ট্রি আগেই বাতিল / This entry is already reversed');
     const ts = now(ctx);
     await db.runAsync(
       `INSERT INTO ledger_entry (id, tenant_id, branch_id, party_id, debit, credit, entry_type, reverses_entry_id, note,
