@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Text } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useSession, newId, hashPin, newSalt } from '@/auth/session';
 import { runFirstSetup } from '@/db/repo';
-import { Button, ErrorText, Field, Screen, Title, errMsg, s } from '@/ui/kit';
+import { Button, Field, Group, Notice, Perforation, T, color, space, errMsg } from '@/ui/kit';
 
 export default function Setup() {
+  const insets = useSafeAreaInsets();
   const { db, reloadShop } = useSession();
   const [f, setF] = useState({
     shopNameBn: 'খান এন্টারপ্রাইজ', shopNameEn: 'Khan Enterprise', address: '', phone: '',
@@ -17,10 +20,11 @@ export default function Setup() {
 
   async function submit() {
     setErr(null);
-    if (!f.ownerName.trim()) return setErr('মালিকের নাম দিন / Enter owner name');
-    if (!/^\d{4,6}$/.test(f.ownerPin)) return setErr('পিন ৪–৬ সংখ্যার হতে হবে / PIN must be 4–6 digits');
-    if (f.ownerPin !== f.pin2) return setErr('দুইটি পিন মিলছে না / PINs do not match');
-    if (!/^[A-Za-z]$/.test(f.devicePrefix)) return setErr('ডিভাইস কোড একটি ইংরেজি অক্ষর / Device code is one letter');
+    if (!f.shopNameBn.trim()) return setErr('দোকানের নাম দিন।');
+    if (!f.ownerName.trim()) return setErr('মালিকের নাম দিন।');
+    if (!/^\d{4,6}$/.test(f.ownerPin)) return setErr('পিন ৪ থেকে ৬ সংখ্যার হতে হবে।');
+    if (f.ownerPin !== f.pin2) return setErr('দুইবার দেওয়া পিন মেলেনি।');
+    if (!/^[A-Za-z]$/.test(f.devicePrefix)) return setErr('ফোনের কোড একটি ইংরেজি অক্ষর হবে, যেমন A।');
     setBusy(true);
     try {
       await runFirstSetup(db, f, newId, hashPin, newSalt());
@@ -34,25 +38,53 @@ export default function Setup() {
   }
 
   return (
-    <Screen>
-      <Title bn="প্রথমবার সেটআপ" en="First-time setup. The person setting this up becomes the Owner." />
-      <ErrorText msg={err} />
-      <Field bn="দোকানের নাম (বাংলা)" en="Shop name, Bangla" value={f.shopNameBn} onChangeText={set('shopNameBn')} />
-      <Field bn="দোকানের নাম (ইংরেজি)" en="Shop name, English" value={f.shopNameEn} onChangeText={set('shopNameEn')} />
-      <Field bn="ঠিকানা" en="Address" value={f.address} onChangeText={set('address')} multiline />
-      <Field bn="মোবাইল" en="Phone" value={f.phone} onChangeText={set('phone')} keyboardType="phone-pad" />
-      <Field bn="মালিকের নাম" en="Owner name" value={f.ownerName} onChangeText={set('ownerName')} />
-      <Field bn="মালিকের পিন" en="Owner PIN (4–6 digits)" value={f.ownerPin} onChangeText={set('ownerPin')}
-        keyboardType="number-pad" secureTextEntry maxLength={6} />
-      <Field bn="পিন আবার দিন" en="Confirm PIN" value={f.pin2} onChangeText={set('pin2')}
-        keyboardType="number-pad" secureTextEntry maxLength={6} />
-      <Field bn="ডিভাইস কোড" en="Device letter" value={f.devicePrefix} onChangeText={set('devicePrefix')} maxLength={1}
-        autoCapitalize="characters"
-        hint="প্রতিটি ফোনের আলাদা অক্ষর (A, B, C…) — মেমো নম্বর A-000123 এভাবে হবে / Each phone gets its own letter so memo numbers never clash." />
-      <Button label="সেটআপ সম্পন্ন করুন" onPress={submit} busy={busy} />
-      <Text style={[s.muted, { marginTop: 12 }]}>
-        সব তথ্য এই ফোনেই থাকে। ক্লাউড সিঙ্ক পরের ধাপে যুক্ত হবে। / All data stays on this phone for now.
-      </Text>
-    </Screen>
+    <View style={{ flex: 1, backgroundColor: color.glaze }}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}>
+        <View style={{ backgroundColor: color.cobalt, paddingTop: insets.top + 28, paddingHorizontal: space.xl }}>
+          <View style={{ width: 52, height: 52, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }}>
+            <Ionicons name="storefront" size={26} color="#fff" />
+          </View>
+          <T v="display" c="#fff">দোকান চালু করুন</T>
+          <T v="body" c="#C9D8EE" style={{ marginBottom: space.xl }}>
+            একবারই লাগবে। যিনি সেটআপ করছেন তিনিই হবেন মালিক।
+          </T>
+          <Perforation />
+        </View>
+
+        <View style={{ padding: space.lg }}>
+          <Notice text={err} />
+          <Group title="দোকান">
+            <View style={{ padding: space.lg, paddingBottom: 4 }}>
+              <Field label="দোকানের নাম (বাংলা)" value={f.shopNameBn} onChangeText={set('shopNameBn')} />
+              <Field label="দোকানের নাম (ইংরেজি)" value={f.shopNameEn} onChangeText={set('shopNameEn')} />
+              <Field label="ঠিকানা" value={f.address} onChangeText={set('address')} placeholder="বাজার, এলাকা, জেলা" multiline />
+              <Field label="মোবাইল" value={f.phone} onChangeText={set('phone')} keyboardType="phone-pad" placeholder="01XXXXXXXXX" icon="call-outline" />
+            </View>
+          </Group>
+          <Group title="মালিক">
+            <View style={{ padding: space.lg, paddingBottom: 4 }}>
+              <Field label="আপনার নাম" value={f.ownerName} onChangeText={set('ownerName')} icon="person-outline" />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <Field style={{ flex: 1 }} label="পিন" value={f.ownerPin} onChangeText={set('ownerPin')}
+                  keyboardType="number-pad" secureTextEntry maxLength={6} placeholder="৪–৬ সংখ্যা" />
+                <Field style={{ flex: 1 }} label="পিন আবার" value={f.pin2} onChangeText={set('pin2')}
+                  keyboardType="number-pad" secureTextEntry maxLength={6} />
+              </View>
+            </View>
+          </Group>
+          <Group title="এই ফোন">
+            <View style={{ padding: space.lg, paddingBottom: 4 }}>
+              <Field label="ফোনের কোড" value={f.devicePrefix} onChangeText={set('devicePrefix')} maxLength={1}
+                autoCapitalize="characters"
+                hint="প্রতিটি ফোনের আলাদা অক্ষর (A, B, C)। এই ফোনের মেমো নম্বর হবে A-000001, A-000002…" />
+            </View>
+          </Group>
+          <Button label="দোকান চালু করুন" size="lg" icon="checkmark" onPress={submit} busy={busy} />
+          <T v="caption" c={color.muted} style={{ textAlign: 'center', marginTop: space.md }}>
+            সব হিসাব এই ফোনেই থাকে। ইন্টারনেট লাগে না।
+          </T>
+        </View>
+      </ScrollView>
+    </View>
   );
 }

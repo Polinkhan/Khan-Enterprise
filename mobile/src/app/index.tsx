@@ -1,14 +1,14 @@
 import { Redirect } from 'expo-router';
 import { ActivityIndicator, View } from 'react-native';
 import { useSession } from '@/auth/session';
-import { C } from '@/ui/kit';
+import { color } from '@/ui/theme';
 
 export default function Index() {
   const { ready, shop, user } = useSession();
   if (!ready) {
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: C.bg }}>
-        <ActivityIndicator color={C.brand} size="large" />
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: color.glaze }}>
+        <ActivityIndicator color={color.cobalt} size="large" />
       </View>
     );
   }

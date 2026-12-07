@@ -47,6 +47,20 @@ npm run typecheck
   RawBT app for Bluetooth ESC/POS thermal printers. Header/footer/extra line in Settings.
 - Memo list with today's total, payment-method split and gross profit (owner/manager).
 
+## Design
+
+- **Palette** (`src/ui/theme.ts`): glazed-tile white background, PVC-pipe cobalt for actions, brass
+  for highlights (memo numbers, selected states), khata red for dues, ledger green for money in.
+- **Type:** Hind Siliguri (Bangla + Latin) throughout, Bangla digits for all numbers.
+- **Navigation:** bottom bar with হোম, মেমো, স্টক, খাতা and a raised centre button for a new memo.
+  Staff, settings and lock live in the sheet behind the avatar on Home.
+- **Motion** (Reanimated 4): sliding tab highlight, press-sink on every tappable surface, bottom
+  sheets with spring, memo lines animating in/out, today's total counting up, PIN dots that pop
+  and shake on a wrong PIN, toasts, CSS colour transitions on chips and inputs. Respects the
+  system "reduce motion" setting.
+- **Shared UI kit:** `src/ui/kit.tsx` (Button, Field, Segmented, Group/Row lists, Sheet, Toast,
+  CountUp, EmptyState, Perforation …) and `src/ui/TabBar.tsx`.
+
 ## Not built yet
 
 Quotation/challan, returns/exchanges, manager-PIN override, direct Bluetooth printing (needs a

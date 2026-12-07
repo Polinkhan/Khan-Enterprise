@@ -1,39 +1,51 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SQLiteProvider } from 'expo-sqlite';
+import { View } from 'react-native';
+import {
+  useFonts, HindSiliguri_300Light, HindSiliguri_400Regular, HindSiliguri_500Medium, HindSiliguri_600SemiBold,
+  HindSiliguri_700Bold,
+} from '@expo-google-fonts/hind-siliguri';
 import { migrateDbIfNeeded } from '@/db/schema';
 import { SessionProvider } from '@/auth/session';
-import { C } from '@/ui/kit';
+import { ToastProvider } from '@/ui/kit';
+import { color, font } from '@/ui/theme';
 
 export default function RootLayout() {
+  const [fontsLoaded] = useFonts({
+    HindSiliguri_300Light, HindSiliguri_400Regular, HindSiliguri_500Medium, HindSiliguri_600SemiBold, HindSiliguri_700Bold,
+  });
+  if (!fontsLoaded) return <View style={{ flex: 1, backgroundColor: color.glaze }} />;
+
   return (
     <SQLiteProvider databaseName="khan-shop.db" onInit={migrateDbIfNeeded}>
       <SessionProvider>
-        <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerStyle: { backgroundColor: C.brand },
-            headerTintColor: '#fff',
-            headerTitleStyle: { fontWeight: '700' },
-            contentStyle: { backgroundColor: C.bg },
-          }}
-        >
-          <Stack.Screen name="index" options={{ headerShown: false }} />
-          <Stack.Screen name="setup" options={{ title: 'দোকান সেটআপ' }} />
-          <Stack.Screen name="login" options={{ title: 'লগইন', headerBackVisible: false }} />
-          <Stack.Screen name="home" options={{ title: 'খান এন্টারপ্রাইজ', headerBackVisible: false }} />
-          <Stack.Screen name="products/index" options={{ title: 'পণ্য ও স্টক' }} />
-          <Stack.Screen name="products/new" options={{ title: 'নতুন পণ্য' }} />
-          <Stack.Screen name="products/[id]" options={{ title: 'পণ্যের বিবরণ' }} />
-          <Stack.Screen name="customers/index" options={{ title: 'কাস্টমার ও বাকি' }} />
-          <Stack.Screen name="customers/new" options={{ title: 'নতুন কাস্টমার' }} />
-          <Stack.Screen name="customers/[id]" options={{ title: 'কাস্টমার খাতা' }} />
-          <Stack.Screen name="users" options={{ title: 'স্টাফ ও রোল' }} />
-          <Stack.Screen name="sales/index" options={{ title: 'বিক্রির মেমো' }} />
-          <Stack.Screen name="sales/new" options={{ title: 'নতুন মেমো' }} />
-          <Stack.Screen name="sales/[id]" options={{ title: 'মেমো' }} />
-          <Stack.Screen name="settings" options={{ title: 'দোকান ও মেমো সেটিংস' }} />
-        </Stack>
+        <ToastProvider>
+          <StatusBar style="dark" />
+          <Stack
+            screenOptions={{
+              headerStyle: { backgroundColor: color.glaze },
+              headerShadowVisible: false,
+              headerTintColor: color.ink,
+              headerTitleStyle: { fontFamily: font.semibold, fontSize: 18 },
+              contentStyle: { backgroundColor: color.glaze },
+              animation: 'slide_from_right',
+            }}
+          >
+            <Stack.Screen name="index" options={{ headerShown: false, animation: 'fade' }} />
+            <Stack.Screen name="setup" options={{ headerShown: false }} />
+            <Stack.Screen name="login" options={{ headerShown: false, animation: 'fade' }} />
+            <Stack.Screen name="(tabs)" options={{ headerShown: false, animation: 'fade' }} />
+            <Stack.Screen name="products/new" options={{ title: 'নতুন পণ্য', animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="products/[id]" options={{ title: '' }} />
+            <Stack.Screen name="customers/new" options={{ title: 'নতুন কাস্টমার', animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="customers/[id]" options={{ title: '' }} />
+            <Stack.Screen name="sales/new" options={{ title: 'নতুন মেমো', animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="sales/[id]" options={{ title: '' }} />
+            <Stack.Screen name="users" options={{ title: 'স্টাফ ও রোল' }} />
+            <Stack.Screen name="settings" options={{ title: 'দোকান ও মেমো' }} />
+          </Stack>
+        </ToastProvider>
       </SessionProvider>
     </SQLiteProvider>
   );

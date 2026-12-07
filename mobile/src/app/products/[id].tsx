@@ -1,28 +1,39 @@
 import { useCallback, useState } from 'react';
-import { Text, View } from 'react-native';
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useSession } from '@/auth/session';
 import { getProduct, postStockMovement, updateProductPrices, type MovementType, type ProductDetail } from '@/db/repo';
-import { formatTaka, parseTaka, toBanglaDigits, fromBanglaDigits } from '@/domain/money';
+import { formatTaka, fromBanglaDigits, parseTaka, toBanglaDigits } from '@/domain/money';
 import { formatQty, fromBaseMilli } from '@/domain/quantity';
-import { Button, Card, Chips, ErrorText, Field, Label, Screen, Title, errMsg, C, s } from '@/ui/kit';
+import {
+  Button, Field, Group, IconTile, Notice, Pill, Row, Screen, Segmented, Sheet, T, Tap, color, errMsg, radius, space, st,
+  useToast, type IconName,
+} from '@/ui/kit';
 
-const MOVE_LABEL: Record<string, string> = {
-  opening: 'প্রারম্ভিক · Opening',
-  purchase_receipt: 'মাল এসেছে · Received',
-  purchase_return: 'সাপ্লায়ারকে ফেরত · Return to supplier',
-  sale_issue: 'বিক্রি · Sold',
-  sale_return: 'কাস্টমার ফেরত · Customer return',
-  adjustment_in: 'সমন্বয় + · Adjust +',
-  adjustment_out: 'সমন্বয় − · Adjust −',
-  damage_out: 'নষ্ট · Damaged',
-  count_correction: 'গণনা সংশোধন · Count fix',
+const MOVE: Record<string, { label: string; icon: IconName }> = {
+  opening: { label: 'শুরুর স্টক', icon: 'flag-outline' },
+  purchase_receipt: { label: 'মাল এসেছে', icon: 'download-outline' },
+  purchase_return: { label: 'সাপ্লায়ারকে ফেরত', icon: 'arrow-undo-outline' },
+  sale_issue: { label: 'বিক্রি', icon: 'receipt-outline' },
+  sale_return: { label: 'ফেরত এসেছে', icon: 'return-down-back-outline' },
+  adjustment_in: { label: 'সমন্বয় (+)', icon: 'add-circle-outline' },
+  adjustment_out: { label: 'সমন্বয় (−)', icon: 'remove-circle-outline' },
+  damage_out: { label: 'নষ্ট', icon: 'warning-outline' },
+  count_correction: { label: 'গণনা সংশোধন', icon: 'calculator-outline' },
 };
 
 type Action = 'purchase_receipt' | 'adjustment_in' | 'adjustment_out' | 'damage_out';
+const ACTION_UI: Record<Action, { title: string; icon: IconName; tone: string }> = {
+  purchase_receipt: { title: 'মাল এসেছে', icon: 'download', tone: color.ledger },
+  adjustment_in: { title: 'স্টক বাড়ান', icon: 'add-circle', tone: color.cobalt },
+  adjustment_out: { title: 'স্টক কমান', icon: 'remove-circle', tone: color.amber },
+  damage_out: { title: 'নষ্ট মাল', icon: 'warning', tone: color.khata },
+};
 
 export default function ProductDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const toast = useToast();
   const { db, ctx, shop, can } = useSession();
   const [p, setP] = useState<ProductDetail | null>(null);
   const [action, setAction] = useState<Action | null>(null);
@@ -30,36 +41,35 @@ export default function ProductDetailScreen() {
   const [qty, setQty] = useState('');
   const [cost, setCost] = useState('');
   const [reason, setReason] = useState('');
-  const [price, setPrice] = useState({ sale: '', min: '', editing: false });
+  const [price, setPrice] = useState<{ sale: string; min: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => { getProduct(db, id).then(setP); }, [db, id]);
   useFocusEffect(load);
-  if (!p || !ctx || !shop) return <Screen><Text>…</Text></Screen>;
+  if (!p || !ctx || !shop) return <Screen><View /></Screen>;
 
   const showCost = can('cost.view');
   const unit = p.units.find((u) => u.uom_code === uom) ?? p.units.find((u) => u.factor_to_base === 1)!;
-  const stockInUnits = p.units.map((u) => `${toBanglaDigits(formatQty(fromBaseMilli(p.qty_base, u.factor_to_base)))} ${u.name_bn}`);
+  const out = p.qty_base <= 0;
+  const low = !out && p.qty_base <= p.reorder_level;
+  const actions = ([
+    ['purchase_receipt', can('purchase.create')], ['adjustment_in', can('stock.adjust')],
+    ['adjustment_out', can('stock.adjust')], ['damage_out', can('stock.adjust')],
+  ] as [Action, boolean][]).filter(([, ok]) => ok).map(([a]) => a);
 
-  const actions: { value: Action; label: string; allowed: boolean }[] = [
-    { value: 'purchase_receipt', label: 'মাল এসেছে · Stock in', allowed: can('purchase.create') },
-    { value: 'adjustment_in', label: 'সমন্বয় +', allowed: can('stock.adjust') },
-    { value: 'adjustment_out', label: 'সমন্বয় −', allowed: can('stock.adjust') },
-    { value: 'damage_out', label: 'নষ্ট · Damaged', allowed: can('stock.adjust') },
-  ];
-  const allowed = actions.filter((a) => a.allowed);
+  function close() { setAction(null); setPrice(null); setQty(''); setCost(''); setReason(''); setErr(null); }
 
   async function submitMove() {
     if (!action) return;
     setErr(null);
     const q = Number(fromBanglaDigits(qty));
-    if (!(q > 0)) return setErr('পরিমাণ দিন / Enter quantity');
+    if (!(q > 0)) return setErr('পরিমাণ দিন।');
     let unitCostBase: number | undefined;
     if (action === 'purchase_receipt') {
       const c = parseTaka(cost);
-      if (c == null || c <= 0) return setErr(`প্রতি ${unit.name_bn} ক্রয়মূল্য দিন / Enter cost`);
-      unitCostBase = Math.round(c / unit.factor_to_base); // cost per base unit
+      if (c == null || c <= 0) return setErr(`প্রতি ${unit.name_bn} ক্রয়মূল্য দিন।`);
+      unitCostBase = Math.round(c / unit.factor_to_base);
     }
     setBusy(true);
     try {
@@ -67,7 +77,8 @@ export default function ProductDetailScreen() {
         productId: p!.id, locationId: shop!.shopLocationId, type: action as MovementType, qty: q,
         uom: unit.uom_code, factor: unit.factor_to_base, unitCost: unitCostBase, reason,
       });
-      setAction(null); setQty(''); setCost(''); setReason('');
+      toast(`${ACTION_UI[action].title}: ${toBanglaDigits(formatQty(q))} ${unit.name_bn}`);
+      close();
       load();
     } catch (e) {
       setErr(errMsg(e));
@@ -77,96 +88,125 @@ export default function ProductDetailScreen() {
   }
 
   async function savePrice() {
+    if (!price) return;
     const sale = parseTaka(price.sale);
     const min = parseTaka(price.min || '0');
-    if (sale == null || min == null) return setErr('দাম সঠিক নয় / Invalid price');
+    if (sale == null || min == null) return setErr('দাম ঠিক নেই।');
+    setBusy(true);
     try {
       await updateProductPrices(db, ctx!, p!.id, sale, min);
-      setPrice({ sale: '', min: '', editing: false });
+      toast('দাম পরিবর্তন হয়েছে');
+      close();
       load();
     } catch (e) {
       setErr(errMsg(e));
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <Screen>
-      <Title bn={p.name} en={[p.brand, p.category, p.size, p.grade, p.color].filter(Boolean).join(' · ')} />
-      <ErrorText msg={err} />
-      <Card>
-        <Text style={s.muted}>বর্তমান স্টক · In stock</Text>
-        <Text style={{ fontSize: 26, fontWeight: '700', color: p.qty_base <= 0 ? C.due : C.ink }}>{stockInUnits[0]}</Text>
-        {stockInUnits.length > 1 ? <Text style={s.muted}>= {stockInUnits.slice(1).join('  ·  ')}</Text> : null}
-      </Card>
+      <Stack.Screen options={{ title: '' }} />
+      <T v="title">{p.name}</T>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.lg }}>
+        {[p.brand, p.category, p.size, p.grade, p.color].filter(Boolean).map((x) => (
+          <Pill key={x} label={x!} tone={color.inkSoft} />
+        ))}
+      </View>
 
-      <Card>
-        <View style={s.row}>
-          <Text style={s.muted}>বিক্রয় মূল্য · Sale price</Text>
-          <Text style={s.strong}>{formatTaka(p.sale_price)} / {p.uom_bn}</Text>
+      <View style={{ backgroundColor: out ? color.khataSoft : low ? color.amberSoft : color.surface, borderRadius: radius.xl, padding: space.xl, borderWidth: 1, borderColor: out || low ? 'transparent' : color.line, marginBottom: space.lg }}>
+        <View style={st.row}>
+          <T v="label" c={color.muted}>দোকানে আছে</T>
+          {out ? <Pill label="স্টক শেষ" tone={color.khata} /> : low ? <Pill label="কম স্টক" tone={color.amber} /> : null}
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+          <T v="hero" c={out ? color.khata : low ? color.amber : color.ink}>{toBanglaDigits(formatQty(fromBaseMilli(p.qty_base)))}</T>
+          <T v="heading" c={color.muted}>{p.uom_bn}</T>
         </View>
         {p.units.filter((u) => u.factor_to_base !== 1).map((u) => (
-          <View key={u.uom_code} style={s.row}>
-            <Text style={s.muted}>১ {u.name_bn} = {toBanglaDigits(formatQty(u.factor_to_base))} {p.uom_bn}</Text>
-            <Text style={s.muted}>{formatTaka(u.sale_price ?? Math.round(p.sale_price * u.factor_to_base))}</Text>
-          </View>
+          <T key={u.uom_code} v="caption" c={color.muted}>
+            = {toBanglaDigits(formatQty(fromBaseMilli(p.qty_base, u.factor_to_base)))} {u.name_bn}
+          </T>
         ))}
-        {showCost ? (
-          <View style={[s.row, { marginTop: 6 }]}>
-            <Text style={s.muted}>গড় ক্রয়মূল্য · Avg cost</Text>
-            <Text style={s.muted}>{formatTaka(p.avg_cost)} · সর্বনিম্ন {formatTaka(p.min_price)}</Text>
-          </View>
-        ) : null}
-        {can('product.edit_price') && !price.editing ? (
-          <Button label="দাম পরিবর্তন · Change price" kind="secondary" style={{ marginTop: 10 }}
-            onPress={() => setPrice({ sale: String(p.sale_price / 100), min: String(p.min_price / 100), editing: true })} />
-        ) : null}
-        {price.editing ? (
-          <View style={{ marginTop: 10 }}>
-            <Field bn="নতুন বিক্রয় মূল্য" value={price.sale} onChangeText={(v) => setPrice({ ...price, sale: v })}
-              keyboardType="decimal-pad" />
-            <Field bn="সর্বনিম্ন দাম" value={price.min} onChangeText={(v) => setPrice({ ...price, min: v })}
-              keyboardType="decimal-pad" />
-            <Button label="সংরক্ষণ · Save price" onPress={savePrice} />
-          </View>
-        ) : null}
-      </Card>
+      </View>
 
-      {allowed.length ? (
-        <Card>
-          <Label bn="স্টক আপডেট" en="Update stock" />
-          <Chips value={action ?? ('' as Action)} onChange={(v) => { setAction(v); setErr(null); }} options={allowed} />
-          {action ? (
-            <View>
-              <Chips value={unit.uom_code} onChange={setUom}
-                options={p.units.map((u) => ({ value: u.uom_code, label: u.name_bn }))} />
-              <Field bn={`পরিমাণ (${unit.name_bn})`} value={qty} onChangeText={setQty} keyboardType="decimal-pad" />
-              {action === 'purchase_receipt' ? (
-                <Field bn={`ক্রয়মূল্য / ${unit.name_bn}`} en="Cost" value={cost} onChangeText={setCost}
-                  keyboardType="decimal-pad" />
-              ) : null}
-              <Field bn="কারণ / নোট" en={action === 'purchase_receipt' ? 'Supplier, chalan no.' : 'Reason (required)'}
-                value={reason} onChangeText={setReason} />
-              <Button label="নিশ্চিত করুন · Confirm" onPress={submitMove} busy={busy} />
-            </View>
-          ) : null}
-        </Card>
+      {actions.length ? (
+        <View style={{ flexDirection: 'row', gap: 10, marginBottom: space.xl }}>
+          {actions.map((a) => (
+            <Tap key={a} haptic onPress={() => { setAction(a); setUom(''); }} style={{ flex: 1, alignItems: 'center', gap: 6 }}>
+              <View style={{ width: 54, height: 54, borderRadius: 18, backgroundColor: ACTION_UI[a].tone + '14', alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name={ACTION_UI[a].icon} size={24} color={ACTION_UI[a].tone} />
+              </View>
+              <T v="micro" c={color.inkSoft} style={{ fontSize: 12, textAlign: 'center' }}>{ACTION_UI[a].title}</T>
+            </Tap>
+          ))}
+        </View>
       ) : null}
 
-      <Label bn="স্টকের ইতিহাস" en="Stock history (cannot be edited; mistakes are fixed with a new entry)" />
-      {p.movements.map((m) => (
-        <Card key={m.id}>
-          <View style={s.row}>
-            <Text style={{ fontWeight: '600' }}>{MOVE_LABEL[m.movement_type] ?? m.movement_type}</Text>
-            <Text style={{ fontWeight: '700', color: m.qty_base < 0 ? C.due : C.ok }}>
-              {m.qty_base > 0 ? '+' : ''}{toBanglaDigits(formatQty(fromBaseMilli(m.qty_base)))} {p.uom_bn}
-            </Text>
-          </View>
-          <Text style={s.muted}>
-            {toBanglaDigits(m.business_date)} · {m.created_by_name ?? ''}{m.reason ? ` · ${m.reason}` : ''}
-            {showCost && m.unit_cost ? ` · ${formatTaka(m.unit_cost)}` : ''}
-          </Text>
-        </Card>
-      ))}
+      <Group title="দাম" action={can('product.edit_price') ? (
+        <T v="label" c={color.cobalt} onPress={() => setPrice({ sale: String(p.sale_price / 100), min: String(p.min_price / 100) })}>পরিবর্তন</T>
+      ) : undefined}>
+        <Row title={`১ ${p.uom_bn}`} right={<T v="bodyStrong">{formatTaka(p.sale_price)}</T>} last={p.units.length <= 1 && !showCost} />
+        {p.units.filter((u) => u.factor_to_base !== 1).map((u, i, arr) => (
+          <Row key={u.uom_code} title={`১ ${u.name_bn}`} subtitle={`${toBanglaDigits(formatQty(u.factor_to_base))} ${p.uom_bn}`}
+            right={<T v="bodyStrong">{formatTaka(u.sale_price ?? Math.round(p.sale_price * u.factor_to_base))}</T>}
+            last={i === arr.length - 1 && !showCost} />
+        ))}
+        {showCost ? (
+          <Row title="গড় ক্রয়মূল্য" subtitle={`সর্বনিম্ন বিক্রয় ${formatTaka(p.min_price)}`}
+            right={<T v="bodyStrong" c={color.muted}>{formatTaka(p.avg_cost)}</T>} last />
+        ) : null}
+      </Group>
+
+      <Group title="স্টকের ইতিহাস">
+        {p.movements.length ? p.movements.map((m, i) => {
+          const meta = MOVE[m.movement_type] ?? { label: m.movement_type, icon: 'ellipse-outline' as IconName };
+          const inbound = m.qty_base > 0;
+          return (
+            <Row key={m.id} last={i === p.movements.length - 1}
+              left={<IconTile icon={meta.icon} tone={inbound ? color.ledger : color.khata} />}
+              title={meta.label}
+              subtitle={[toBanglaDigits(m.business_date.split('-').reverse().join('/')), m.created_by_name, m.reason,
+                showCost && m.unit_cost ? `${formatTaka(m.unit_cost)} / ${p.uom_bn}` : null].filter(Boolean).join('   ')}
+              right={<T v="bodyStrong" c={inbound ? color.ledger : color.khata}>
+                {inbound ? '+' : ''}{toBanglaDigits(formatQty(fromBaseMilli(m.qty_base)))}
+              </T>} />
+          );
+        }) : <Row title="এখনও কোনো লেনদেন নেই" last />}
+      </Group>
+      <T v="caption" c={color.faint} style={{ textAlign: 'center', marginTop: -12 }}>
+        ইতিহাস মোছা যায় না। ভুল হলে উল্টো এন্ট্রি দিন।
+      </T>
+
+      <Sheet visible={action !== null} onClose={close} title={action ? ACTION_UI[action].title : ''}>
+        <Notice text={err} />
+        {p.units.length > 1 ? (
+          <Segmented value={unit.uom_code} onChange={setUom} options={p.units.map((u) => ({ value: u.uom_code, label: u.name_bn }))} />
+        ) : null}
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Field style={{ flex: 1 }} label={`পরিমাণ (${unit.name_bn})`} value={qty} onChangeText={setQty} keyboardType="decimal-pad" autoFocus />
+          {action === 'purchase_receipt' ? (
+            <Field style={{ flex: 1 }} label={`ক্রয়মূল্য / ${unit.name_bn}`} value={cost} onChangeText={setCost} keyboardType="decimal-pad" suffix="৳" />
+          ) : null}
+        </View>
+        <Field label={action === 'purchase_receipt' ? 'সাপ্লায়ার বা চালান নম্বর' : 'কারণ'} value={reason} onChangeText={setReason}
+          placeholder={action === 'damage_out' ? 'যেমন: ফাটা' : action === 'purchase_receipt' ? 'ঐচ্ছিক' : 'অবশ্যই লিখুন'} />
+        <Button label="নিশ্চিত করুন" icon="checkmark" onPress={submitMove} busy={busy} />
+      </Sheet>
+
+      <Sheet visible={price !== null} onClose={close} title="দাম পরিবর্তন">
+        <Notice text={err} />
+        {price ? (
+          <>
+            <Field label={`বিক্রয় মূল্য / ${p.uom_bn}`} value={price.sale} onChangeText={(v) => setPrice({ ...price, sale: v })}
+              keyboardType="decimal-pad" suffix="৳" autoFocus />
+            <Field label="সর্বনিম্ন দাম" value={price.min} onChangeText={(v) => setPrice({ ...price, min: v })}
+              keyboardType="decimal-pad" suffix="৳" />
+            <Button label="দাম সেভ করুন" icon="checkmark" onPress={savePrice} busy={busy} />
+          </>
+        ) : null}
+      </Sheet>
     </Screen>
   );
 }
