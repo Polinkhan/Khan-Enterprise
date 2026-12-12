@@ -231,7 +231,11 @@ export interface ProductInput {
   name: string;
   groupName?: string;
   brand?: string;
+  /** A brand picked from the shop's list; wins over `brand` (free text, older callers). */
+  brandId?: string | null;
   category?: string;
+  /** A category picked from the shop's list; wins over `category` (free text, older callers). */
+  categoryId?: string | null;
   size?: string;
   grade?: string;
   color?: string;
@@ -262,8 +266,8 @@ export async function createProduct(db: Db, ctx: Ctx, p: ProductInput, shopLocat
   const id = ctx.newId();
   const ts = now(ctx);
   await db.withTransactionAsync(async () => {
-    const brandId = await findOrCreateNamed(db, ctx, 'brand', p.brand);
-    const categoryId = await findOrCreateNamed(db, ctx, 'category', p.category);
+    const brandId = p.brandId ?? await findOrCreateNamed(db, ctx, 'brand', p.brand);
+    const categoryId = p.categoryId ?? await findOrCreateNamed(db, ctx, 'category', p.category);
     await db.runAsync(
       `INSERT INTO product (id, tenant_id, group_name, name, category_id, brand_id, size, grade, color, sku, barcode,
          base_uom, sale_price, min_price, reorder_level, created_at, updated_at)
@@ -338,24 +342,218 @@ export interface ProductListRow {
   reorder_level: number;
   qty_base: number;
   avg_cost: number;
+  category_id: string | null;
+  category: string | null;
+  /** Set by the server when the item has a photo (last change time, for cache busting). */
+  photo_at?: number | null;
 }
 
-export async function listProducts(db: Db, search = '', onlyLow = false): Promise<ProductListRow[]> {
+/** Items matching the search; with `categoryId`, only that category and the categories under it. */
+export async function listProducts(db: Db, search = '', onlyLow = false, categoryId?: string): Promise<ProductListRow[]> {
   const q = `%${search.trim()}%`;
+  const params: (string | number)[] = [q, q, q, q, search.trim(), search.trim()];
+  if (categoryId) params.push(categoryId, categoryId);
   return db.getAllAsync<ProductListRow>(
     `SELECT p.id, p.name, b.name AS brand, p.size, p.base_uom, u.name_bn AS uom_bn, u.name_en AS uom_en, p.sale_price, p.reorder_level,
+            p.category_id, c.name AS category,
             COALESCE(SUM(sb.qty_base), 0) AS qty_base, COALESCE(MAX(sb.avg_cost), 0) AS avg_cost
        FROM product p
        JOIN uom u ON u.code = p.base_uom
        LEFT JOIN brand b ON b.id = p.brand_id
+       LEFT JOIN category c ON c.id = p.category_id
        LEFT JOIN stock_balance sb ON sb.product_id = p.id
       WHERE p.active = 1
-        AND (p.name LIKE ? OR IFNULL(b.name,'') LIKE ? OR IFNULL(p.size,'') LIKE ? OR IFNULL(p.sku,'') = ? OR IFNULL(p.barcode,'') = ?)
+        AND (p.name LIKE ? OR IFNULL(b.name,'') LIKE ? OR IFNULL(p.size,'') LIKE ? OR IFNULL(c.name,'') LIKE ?
+             OR IFNULL(p.sku,'') = ? OR IFNULL(p.barcode,'') = ?)
+        ${categoryId ? 'AND (p.category_id = ? OR c.parent_id = ?)' : ''}
       GROUP BY p.id
      ${onlyLow ? 'HAVING qty_base <= p.reorder_level' : ''}
       ORDER BY p.name`,
-    [q, q, q, search.trim(), search.trim()],
+    params,
   );
+}
+
+// ---------- brands ----------
+
+export interface BrandRow { id: string; name: string; product_count: number }
+
+export async function listBrands(db: Db): Promise<BrandRow[]> {
+  return db.getAllAsync<BrandRow>(
+    `SELECT b.id, b.name, (SELECT COUNT(*) FROM product p WHERE p.brand_id = b.id AND p.active = 1) AS product_count
+       FROM brand b ORDER BY b.name COLLATE NOCASE`, [],
+  );
+}
+
+async function assertBrandNameFree(db: Db, name: string, exceptId?: string) {
+  const dup = await db.getFirstAsync<{ id: string }>('SELECT id FROM brand WHERE name = ? COLLATE NOCASE AND id <> ?', [name, exceptId ?? '']);
+  if (dup) throw new Error('এই নামে ব্র্যান্ড আগেই আছে / A brand with this name already exists');
+}
+
+export async function createBrand(db: Db, ctx: Ctx, rawName: string): Promise<string> {
+  const name = rawName.trim();
+  if (!name) throw new Error('ব্র্যান্ডের নাম দিন / Enter a brand name');
+  const id = ctx.newId();
+  await db.withTransactionAsync(async () => {
+    await assertBrandNameFree(db, name);
+    await db.runAsync('INSERT INTO brand (id, tenant_id, name) VALUES (?, ?, ?)', [id, ctx.tenantId, name]);
+    await audit(db, ctx, 'create', 'brand', id, null, { name });
+  });
+  return id;
+}
+
+export async function renameBrand(db: Db, ctx: Ctx, id: string, rawName: string): Promise<void> {
+  const name = rawName.trim();
+  if (!name) throw new Error('ব্র্যান্ডের নাম দিন / Enter a brand name');
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<{ name: string }>('SELECT name FROM brand WHERE id = ?', [id]);
+    if (!before) throw new Error('ব্র্যান্ড পাওয়া যায়নি / Brand not found');
+    await assertBrandNameFree(db, name, id);
+    await db.runAsync('UPDATE brand SET name = ? WHERE id = ?', [name, id]);
+    await audit(db, ctx, 'rename', 'brand', id, { name: before.name }, { name });
+  });
+}
+
+/** Only a brand no item uses can go. */
+export async function deleteBrand(db: Db, ctx: Ctx, id: string): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<{ name: string }>('SELECT name FROM brand WHERE id = ?', [id]);
+    if (!before) throw new Error('ব্র্যান্ড পাওয়া যায়নি / Brand not found');
+    const used = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM product WHERE brand_id = ?', [id]);
+    if (used && used.n > 0) throw new Error('এই ব্র্যান্ডের পণ্য আছে / Items still use this brand');
+    await db.runAsync('DELETE FROM brand WHERE id = ?', [id]);
+    await audit(db, ctx, 'delete', 'brand', id, { name: before.name }, null);
+  });
+}
+
+// ---------- units ----------
+// The shop starts with common units (piece, feet, length…) and can add its own (e.g. "গজ").
+
+export interface UomUsageRow extends UomRow { product_count: number }
+
+export async function listUomsWithUsage(db: Db): Promise<UomUsageRow[]> {
+  return db.getAllAsync<UomUsageRow>(
+    `SELECT u.*, (SELECT COUNT(DISTINCT iu.product_id) FROM item_uom iu WHERE iu.uom_code = u.code) AS product_count
+       FROM uom u ORDER BY u.name_en COLLATE NOCASE`, [],
+  );
+}
+
+interface UomInput { nameBn: string; nameEn: string; mustBeWhole: boolean }
+
+function cleanUom(input: UomInput) {
+  const bn = input.nameBn.trim();
+  const en = input.nameEn.trim();
+  if (!bn && !en) throw new Error('এককের নাম দিন / Enter a unit name');
+  // One name is enough; it is shown in both languages then.
+  return { bn: bn || en, en: en || bn, whole: input.mustBeWhole ? 1 : 0 };
+}
+
+async function assertUomNameFree(db: Db, bn: string, en: string, exceptCode?: string) {
+  const dup = await db.getFirstAsync<{ code: string }>(
+    'SELECT code FROM uom WHERE (name_bn = ? COLLATE NOCASE OR name_en = ? COLLATE NOCASE) AND code <> ?', [bn, en, exceptCode ?? ''],
+  );
+  if (dup) throw new Error('এই নামে একক আগেই আছে / A unit with this name already exists');
+}
+
+export async function createUom(db: Db, ctx: Ctx, input: UomInput): Promise<string> {
+  const u = cleanUom(input);
+  const code = `u_${ctx.newId().replace(/-/g, '').slice(-10)}`;
+  await db.withTransactionAsync(async () => {
+    await assertUomNameFree(db, u.bn, u.en);
+    await db.runAsync('INSERT INTO uom (code, name_bn, name_en, must_be_whole) VALUES (?, ?, ?, ?)', [code, u.bn, u.en, u.whole]);
+    await audit(db, ctx, 'create', 'uom', code, null, { name_bn: u.bn, name_en: u.en, must_be_whole: u.whole });
+  });
+  return code;
+}
+
+/** Renaming is safe: items keep the unit's code. Whole-number rule only changes for later entries. */
+export async function updateUom(db: Db, ctx: Ctx, code: string, input: UomInput): Promise<void> {
+  const u = cleanUom(input);
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<UomRow>('SELECT * FROM uom WHERE code = ?', [code]);
+    if (!before) throw new Error('একক পাওয়া যায়নি / Unit not found');
+    await assertUomNameFree(db, u.bn, u.en, code);
+    await db.runAsync('UPDATE uom SET name_bn = ?, name_en = ?, must_be_whole = ? WHERE code = ?', [u.bn, u.en, u.whole, code]);
+    await audit(db, ctx, 'update', 'uom', code, before, { name_bn: u.bn, name_en: u.en, must_be_whole: u.whole });
+  });
+}
+
+/** Only a unit no item uses can go. */
+export async function deleteUom(db: Db, ctx: Ctx, code: string): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<UomRow>('SELECT * FROM uom WHERE code = ?', [code]);
+    if (!before) throw new Error('একক পাওয়া যায়নি / Unit not found');
+    const used = await db.getFirstAsync<{ n: number }>(
+      'SELECT (SELECT COUNT(*) FROM item_uom WHERE uom_code = ?) + (SELECT COUNT(*) FROM product WHERE base_uom = ?) AS n', [code, code],
+    );
+    if (used && used.n > 0) throw new Error('এই একক কোনো পণ্যে ব্যবহার হচ্ছে / Items still use this unit');
+    await db.runAsync('DELETE FROM uom WHERE code = ?', [code]);
+    await audit(db, ctx, 'delete', 'uom', code, before, null);
+  });
+}
+
+// ---------- categories ----------
+// Two levels are enough for the shop: e.g. "স্যানিটারি" with "পাইপ" and "ফিটিংস" under it.
+
+export interface CategoryRow { id: string; name: string; parent_id: string | null; product_count: number }
+
+export async function listCategories(db: Db): Promise<CategoryRow[]> {
+  return db.getAllAsync<CategoryRow>(
+    `SELECT c.id, c.name, c.parent_id,
+            (SELECT COUNT(*) FROM product p WHERE p.category_id = c.id AND p.active = 1) AS product_count
+       FROM category c ORDER BY c.name COLLATE NOCASE`, [],
+  );
+}
+
+async function assertCategoryNameFree(db: Db, name: string, parentId: string | null, exceptId?: string) {
+  const dup = await db.getFirstAsync<{ id: string }>(
+    `SELECT id FROM category WHERE name = ? COLLATE NOCASE AND IFNULL(parent_id, '') = ? AND id <> ?`,
+    [name, parentId ?? '', exceptId ?? ''],
+  );
+  if (dup) throw new Error('এই নামে ক্যাটাগরি আগেই আছে / A category with this name already exists');
+}
+
+export async function createCategory(db: Db, ctx: Ctx, input: { name: string; parentId?: string | null }): Promise<string> {
+  const name = input.name.trim();
+  if (!name) throw new Error('ক্যাটাগরির নাম দিন / Enter a category name');
+  const parentId = input.parentId || null;
+  if (parentId) {
+    const parent = await db.getFirstAsync<{ parent_id: string | null }>('SELECT parent_id FROM category WHERE id = ?', [parentId]);
+    if (!parent) throw new Error('মূল ক্যাটাগরি পাওয়া যায়নি / Parent category not found');
+    if (parent.parent_id) throw new Error('দুই ধাপের বেশি ক্যাটাগরি হয় না / Categories can only be two levels deep');
+  }
+  const id = ctx.newId();
+  await db.withTransactionAsync(async () => {
+    await assertCategoryNameFree(db, name, parentId);
+    await db.runAsync('INSERT INTO category (id, tenant_id, parent_id, name) VALUES (?, ?, ?, ?)', [id, ctx.tenantId, parentId, name]);
+    await audit(db, ctx, 'create', 'category', id, null, { name, parent_id: parentId });
+  });
+  return id;
+}
+
+export async function renameCategory(db: Db, ctx: Ctx, id: string, newName: string): Promise<void> {
+  const name = newName.trim();
+  if (!name) throw new Error('ক্যাটাগরির নাম দিন / Enter a category name');
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<{ name: string; parent_id: string | null }>('SELECT name, parent_id FROM category WHERE id = ?', [id]);
+    if (!before) throw new Error('ক্যাটাগরি পাওয়া যায়নি / Category not found');
+    await assertCategoryNameFree(db, name, before.parent_id, id);
+    await db.runAsync('UPDATE category SET name = ? WHERE id = ?', [name, id]);
+    await audit(db, ctx, 'rename', 'category', id, { name: before.name }, { name });
+  });
+}
+
+/** Only an empty category can go: no items in it and nothing under it. */
+export async function deleteCategory(db: Db, ctx: Ctx, id: string): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    const before = await db.getFirstAsync<{ name: string }>('SELECT name FROM category WHERE id = ?', [id]);
+    if (!before) throw new Error('ক্যাটাগরি পাওয়া যায়নি / Category not found');
+    const used = await db.getFirstAsync<{ n: number }>(
+      `SELECT (SELECT COUNT(*) FROM product WHERE category_id = ?) + (SELECT COUNT(*) FROM category WHERE parent_id = ?) AS n`, [id, id],
+    );
+    if (used && used.n > 0) throw new Error('এই ক্যাটাগরিতে পণ্য বা ভেতরে ক্যাটাগরি আছে / This category still has items or sub-categories');
+    await db.runAsync('DELETE FROM category WHERE id = ?', [id]);
+    await audit(db, ctx, 'delete', 'category', id, { name: before.name }, null);
+  });
 }
 
 export interface ProductDetail extends ProductListRow {

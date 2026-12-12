@@ -11,7 +11,7 @@ import { Avatar, Notice, PinPad, Pill, T, color, space } from '@/ui/kit';
 
 /** Day-to-day entry: the signed-in user only types their 5-digit PIN, checked by the server. */
 export default function Unlock() {
-  const { user, unlock, signOut } = useSession();
+  const { user, unlock, signOut, setPinLock } = useSession();
   const { t, lang, digits, err: localErr } = useI18n();
   const [pin, setPin] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -28,6 +28,13 @@ export default function Unlock() {
       router.replace('/home');
     } catch (e) {
       if (isAuthError(e)) { router.replace('/login'); return; }
+      // The PIN was reset by the owner: there is nothing to check, so the lock turns off.
+      if (e instanceof ApiError && e.code === 'no_pin') {
+        await setPinLock(false);
+        if (router.canDismiss()) router.dismissAll();
+        router.replace('/home');
+        return;
+      }
       if (e instanceof ApiError && e.code === 'wrong_pin') setErr(t('login.wrong', { n: digits(e.attemptsLeft ?? 0) }));
       else setErr(isNetworkError(e) ? t('login.errServer') : localErr(e));
     } finally {

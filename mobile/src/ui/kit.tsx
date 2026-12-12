@@ -6,7 +6,7 @@ import {
   Text, TextInput, View, type StyleProp, type TextInputProps, type TextProps, type TextStyle, type ViewStyle,
 } from 'react-native';
 import Animated, {
-  Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming,
+  Easing, FadeIn, FadeOut, interpolateColor, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withSpring, withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -151,77 +151,94 @@ export function Field({
   );
 }
 
-function PinCells({ value, length, error, activeAt, reveal }: {
-  value: string; length: number; error?: boolean; activeAt: number | null; reveal?: boolean;
-}) {
-  return (
-    <View style={{ flexDirection: 'row', gap: 10 }}>
-      {Array.from({ length }, (_, i) => {
-        const filled = i < value.length;
-        return (
-          <Animated.View key={i} style={{
-            flex: 1, height: 56, borderRadius: radius.md, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center',
-            backgroundColor: color.surface,
-            borderColor: error ? color.khata : i === activeAt ? color.cobalt : filled ? color.lineStrong : color.line,
-            transitionProperty: 'borderColor', transitionDuration: motion.fast,
-          }}>
-            {filled && reveal ? <T v="title" c={error ? color.khata : color.ink} style={{ fontSize: 22, lineHeight: 28 }}>{value[i]}</T>
-              : filled ? <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: error ? color.khata : color.ink }} /> : null}
-          </Animated.View>
-        );
-      })}
-    </View>
-  );
-}
+// ---------------------------------------------------------------- PIN
 
-/**
- * Fixed-length PIN entry shown as boxes, typed with the phone's number keyboard.
- * The real input lies invisibly over the boxes, so a tap on them always opens the keyboard.
- * `reveal` shows the digits (when choosing a new PIN); otherwise each digit is a dot.
- */
-export function PinBoxes({
-  value, onChange, length = 5, onComplete, error, autoFocus, reveal,
-}: {
-  value: string; onChange: (v: string) => void; length?: number; onComplete?: (v: string) => void;
-  error?: boolean; autoFocus?: boolean; reveal?: boolean;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <View>
-      <PinCells value={value} length={length} error={error} reveal={reveal} activeAt={focused ? Math.min(value.length, length - 1) : null} />
-      <TextInput
-        value={value}
-        autoFocus={autoFocus}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onChangeText={(v) => {
-          const d = v.replace(/\D/g, '').slice(0, length);
-          onChange(d);
-          if (d.length === length) onComplete?.(d);
-        }}
-        keyboardType="number-pad"
-        inputMode="numeric"
-        maxLength={length}
-        caretHidden
-        contextMenuHidden
-        autoComplete="off"
-        importantForAutofill="no"
-        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.02, color: 'transparent' }}
-      />
-    </View>
-  );
-}
-
-const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'] as const;
-
-/** PIN boxes with an on-screen number pad, for the unlock screen (no system keyboard needed). */
-export function PinPad({
-  value, onChange, length = 5, onComplete, error, disabled,
-}: {
-  value: string; onChange: (v: string) => void; length?: number; onComplete?: (v: string) => void;
-  error?: boolean; disabled?: boolean;
-}) {
+/** One PIN position: an empty ring that fills with a little pop (or shows the digit when choosing one). */
+function PinDot({ digit, error, reveal }: { digit?: string; error?: boolean; reveal?: boolean }) {
   const lang = useLang();
+  const filled = digit != null;
+  const s = useSharedValue(filled ? 1 : 0);
+  useEffect(() => {
+    s.set(filled
+      ? withSequence(withTiming(1.3, { duration: 90, easing: Easing.out(Easing.quad) }), withSpring(1, { damping: 11, stiffness: 260 }))
+      : withTiming(0, { duration: 120 }));
+  }, [filled, s]);
+  const inner = useAnimatedStyle(() => ({ transform: [{ scale: s.value }], opacity: Math.min(1, s.value * 1.5) }));
+  const size = reveal ? 44 : 18;
+  const tone = error ? color.khata : color.ink;
+  return (
+    <View style={{
+      width: size, height: size, borderRadius: size / 2, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+      borderColor: error ? color.khata : filled ? tone : color.lineStrong,
+    }}>
+      <Animated.View style={[reveal
+        ? { position: 'absolute', alignItems: 'center', justifyContent: 'center' }
+        : { width: size - 2, height: size - 2, borderRadius: size / 2, backgroundColor: tone }, inner]}>
+        {reveal && digit ? <T v="title" c={tone} style={{ fontSize: 22, lineHeight: 28 }}>{lang === 'bn' ? toBanglaDigit(digit) : digit}</T> : null}
+      </Animated.View>
+    </View>
+  );
+}
+
+/** The PIN typed so far as a row of dots (digits with `reveal`); shakes when `error` turns on. */
+export function PinDots({ value, length = 5, error, reveal }: { value: string; length?: number; error?: boolean; reveal?: boolean }) {
+  const x = useSharedValue(0);
+  useEffect(() => {
+    if (!error) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    x.set(withSequence(
+      withTiming(-12, { duration: 45 }), withRepeat(withTiming(12, { duration: 70 }), 4, true), withTiming(0, { duration: 45 }),
+    ));
+  }, [error, x]);
+  const shake = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
+  return (
+    <Animated.View style={[{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: reveal ? 12 : 20, minHeight: 48 }, shake]}>
+      {Array.from({ length }, (_, i) => <PinDot key={i} digit={value[i]} error={error} reveal={reveal} />)}
+    </Animated.View>
+  );
+}
+
+const KEY_SIZE = 72;
+
+/** A round number key that sinks and tints while pressed, then springs back. */
+function PadKey({ k, onPress, onLongPress, disabled }: { k: string; onPress: () => void; onLongPress?: () => void; disabled?: boolean }) {
+  const lang = useLang();
+  const p = useSharedValue(0);
+  const del = k === 'del';
+  const a = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 - p.value * 0.1 }],
+    backgroundColor: del ? 'transparent' : interpolateColor(p.value, [0, 1], [color.surface, color.cobaltSoft]),
+    borderColor: interpolateColor(p.value, [0, 1], [del ? 'transparent' : color.line, del ? 'transparent' : color.cobalt]),
+  }));
+  return (
+    <AnimatedPressable
+      accessibilityRole="button"
+      accessibilityLabel={del ? 'Delete' : k}
+      disabled={disabled}
+      onPressIn={() => { p.set(withTiming(1, { duration: 70 })); Haptics.selectionAsync().catch(() => {}); }}
+      onPressOut={() => { p.set(withSpring(0, { damping: 14, stiffness: 220 })); }}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      style={[{
+        width: KEY_SIZE, height: KEY_SIZE, borderRadius: KEY_SIZE / 2, borderWidth: 1.5,
+        alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.5 : 1,
+      }, a]}
+    >
+      {del ? <Ionicons name="backspace-outline" size={28} color={color.inkSoft} />
+        : <T v="title" style={{ fontSize: 28, lineHeight: 34 }}>{lang === 'bn' ? toBanglaDigit(k) : k}</T>}
+    </AnimatedPressable>
+  );
+}
+
+const PAD_ROWS = [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['', '0', 'del']] as const;
+
+/** PIN dots with an on-screen round number pad (no system keyboard needed). */
+export function PinPad({
+  value, onChange, length = 5, onComplete, error, disabled, reveal,
+}: {
+  value: string; onChange: (v: string) => void; length?: number; onComplete?: (v: string) => void;
+  error?: boolean; disabled?: boolean; reveal?: boolean;
+}) {
   const press = (k: string) => {
     if (disabled) return;
     if (k === 'del') return onChange(value.slice(0, -1));
@@ -232,22 +249,14 @@ export function PinPad({
   };
   return (
     <View>
-      <PinCells value={value} length={length} error={error} activeAt={Math.min(value.length, length - 1)} />
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: space.xl, rowGap: 10 }}>
-        {PAD_KEYS.map((k, i) => (
-          <View key={i} style={{ width: '33.333%', paddingHorizontal: 5 }}>
-            {k === '' ? <View style={{ height: 60 }} /> : (
-              <Tap haptic disabled={disabled} onPress={() => press(k)} onLongPress={k === 'del' ? () => onChange('') : undefined}
-                accessibilityLabel={k === 'del' ? 'Delete' : k}
-                style={{
-                  height: 60, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center',
-                  backgroundColor: k === 'del' ? 'transparent' : color.surface,
-                  borderWidth: k === 'del' ? 0 : 1, borderColor: color.line,
-                }}>
-                {k === 'del' ? <Ionicons name="backspace-outline" size={26} color={color.inkSoft} />
-                  : <T v="title" style={{ fontSize: 24, lineHeight: 30 }}>{lang === 'bn' ? toBanglaDigit(k) : k}</T>}
-              </Tap>
-            )}
+      <PinDots value={value} length={length} error={error} reveal={reveal} />
+      <View style={{ marginTop: space.xl, gap: 16, alignItems: 'center' }}>
+        {PAD_ROWS.map((row, r) => (
+          <View key={r} style={{ flexDirection: 'row', gap: 26 }}>
+            {row.map((k, i) => (k === ''
+              ? <View key={i} style={{ width: KEY_SIZE, height: KEY_SIZE }} />
+              : <PadKey key={i} k={k} disabled={disabled} onPress={() => press(k)}
+                  onLongPress={k === 'del' ? () => onChange('') : undefined} />))}
           </View>
         ))}
       </View>

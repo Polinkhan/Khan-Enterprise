@@ -25,7 +25,15 @@
     "plugins": [
       "expo-router",
       "expo-sqlite",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Take photos of the items in your shop's stock.",
+          "photosPermission": "Choose photos of the items in your shop's stock.",
+          "microphonePermission": false
+        }
+      ]
     ],
     "scheme": "khanshop",
     "experiments": {

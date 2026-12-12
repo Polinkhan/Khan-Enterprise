@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Linking, View } from 'react-native';
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { useSession } from '@/auth/session';
@@ -10,9 +10,10 @@ import { amountInWords, parseTaka } from '@/domain/money';
 import { useI18n, type StringKey } from '@/i18n';
 import { KIND_KEY, METHOD_KEY, methodKey } from '@/ui/labels';
 import {
-  Avatar, Button, EmptyState, Field, Group, IconButton, Notice, Pill, Screen, Segmented, Sheet, T, Tap,
+  Avatar, Button, EmptyState, Field, Group, IconButton, Notice, Pill, Screen, Sheet, T, Tap,
   color, radius, space, st, useToast,
 } from '@/ui/kit';
+import { Select } from '@/ui/Select';
 import { motion } from '@/ui/theme';
 
 type Party = NonNullable<Awaited<ReturnType<typeof getParty>>>;
@@ -96,7 +97,6 @@ export default function CustomerLedger() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: '' }} />
       <View style={{ alignItems: 'center', marginBottom: space.xl }}>
         <Avatar name={party.name} size={64} />
         <T v="title" style={{ marginTop: space.sm }}>{party.name}</T>
@@ -170,7 +170,7 @@ export default function CustomerLedger() {
           hint={mode === 'pay' && bal > 0 ? t('cust.currentDue', { amount: money(bal) }) : undefined} />
         {mode === 'pay' ? (
           <>
-            <Segmented scroll value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: t(METHOD_KEY[m]) }))} />
+            <Select label={t('select.payMethod')} value={method} onChange={setMethod} options={METHODS.map((m) => ({ value: m, label: t(METHOD_KEY[m]) }))} />
             {method !== 'cash' && method !== 'cheque' ? (
               <Animated.View entering={FadeIn.duration(motion.fast)}>
                 <Field label={t('common.trxId')} value={trx} onChangeText={setTrx} autoCapitalize="characters" />

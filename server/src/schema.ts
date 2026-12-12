@@ -70,3 +70,8 @@ export const SERVER_V2 = [
   `ALTER TABLE session ADD COLUMN purpose TEXT NOT NULL DEFAULT 'full';`,
   `DROP TABLE join_code;`,
 ].join('\n');
+
+// V3: one photo per item, kept on the server only (phones load it on demand, so they don't fill up).
+export const SERVER_V3 = `CREATE TABLE product_photo (
+  product_id TEXT PRIMARY KEY NOT NULL REFERENCES product(id), mime TEXT NOT NULL, data BLOB NOT NULL,
+  updated_at INTEGER NOT NULL);`;

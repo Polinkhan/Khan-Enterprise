@@ -21,17 +21,27 @@ export function login(base: string, deviceToken: string | null, input: { phone: 
   });
 }
 
-/** First sign-in: choose a password and PIN; this also finishes signing in. */
+/** First sign-in: choose a password; this also finishes signing in. (The PIN is set later, if wanted.) */
 export function completeFirstSignIn(
-  base: string, deviceToken: string | null, input: { changeToken: string; password: string; pin: string; deviceName: string },
+  base: string, deviceToken: string | null, input: { changeToken: string; password: string; deviceName: string },
 ) {
   return request<SignedIn>(base, 'POST', '/api/auth/change-credentials', deviceAuth(deviceToken), {
-    changeToken: input.changeToken, password: input.password, pin: input.pin, device: { name: input.deviceName },
+    changeToken: input.changeToken, password: input.password, device: { name: input.deviceName },
   });
 }
 
-export function changeCredentials(base: string, token: string, input: { currentPassword: string; password: string; pin: string }) {
+export function changePassword(base: string, token: string, input: { currentPassword: string; password: string }) {
   return request<{ ok: true }>(base, 'POST', '/api/auth/change-credentials', `Bearer ${token}`, input);
+}
+
+/** Whether the user has chosen a PIN yet. */
+export function pinStatus(base: string, token: string) {
+  return request<{ hasPin: boolean }>(base, 'GET', '/api/auth/pin', `Bearer ${token}`);
+}
+
+/** Choose a PIN, or change it (then `currentPin` is required). */
+export function setPin(base: string, token: string, input: { pin: string; currentPin?: string }) {
+  return request<{ hasPin: true }>(base, 'POST', '/api/auth/pin', `Bearer ${token}`, input);
 }
 
 /** Checks the 5-digit PIN on the server. */

@@ -70,19 +70,28 @@ function signedIn(raw: DatabaseSync, req: Request, tenant: Tenant, user: UserRow
   };
 }
 
-function validNewSecrets(b: { password?: unknown; pin?: unknown }): { password: string; pin: string } {
-  const password = typeof b.password === 'string' ? b.password : '';
-  const pin = String(b.pin ?? '');
-  if (password.length < MIN_PASSWORD || password.length > 100) {
-    throw new HttpError(400, `পাসওয়ার্ড অন্তত ${MIN_PASSWORD} অক্ষরের হতে হবে / Password must be at least ${MIN_PASSWORD} characters`);
-  }
+function validPin(raw: unknown): string {
+  const pin = String(raw ?? '');
   if (!isValidPin(pin)) throw new HttpError(400, 'পিন ৫ সংখ্যার হতে হবে / PIN must be 5 digits');
   if (pin === DEFAULT_SECRET || /^(\d)\1{4}$/.test(pin) || pin === '12345') {
     throw new HttpError(400, 'এই পিন খুব সহজ, অন্যটা দিন / This PIN is too easy to guess. Choose another.');
   }
-  if (password === pin) throw new HttpError(400, 'পাসওয়ার্ড আর পিন আলাদা রাখুন / Password and PIN must be different');
+  return pin;
+}
+
+/** The PIN is optional: it is only needed by people who turn on the PIN lock (set later in the app). */
+function validNewSecrets(b: { password?: unknown; pin?: unknown }): { password: string; pin: string | null } {
+  const password = typeof b.password === 'string' ? b.password : '';
+  if (password.length < MIN_PASSWORD || password.length > 100) {
+    throw new HttpError(400, `পাসওয়ার্ড অন্তত ${MIN_PASSWORD} অক্ষরের হতে হবে / Password must be at least ${MIN_PASSWORD} characters`);
+  }
+  const pin = b.pin == null || b.pin === '' ? null : validPin(b.pin);
+  if (pin && password === pin) throw new HttpError(400, 'পাসওয়ার্ড আর পিন আলাদা রাখুন / Password and PIN must be different');
   return { password, pin };
 }
+
+/** New accounts and resets carry PIN 00000, which means "no PIN chosen yet". */
+const hasOwnPin = (u: Pick<UserRow, 'pin_salt' | 'pin_hash'>) => !pinMatches(u, DEFAULT_SECRET);
 
 export function authRoutes(raw: DatabaseSync): Router {
   const r = Router();
@@ -164,8 +173,7 @@ export function authRoutes(raw: DatabaseSync): Router {
       db.run(`INSERT INTO user_secret (user_id, pw_salt, pw_hash, changed_at) VALUES (?, ?, ?, ?)
               ON CONFLICT(user_id) DO UPDATE SET pw_salt = excluded.pw_salt, pw_hash = excluded.pw_hash, changed_at = excluded.changed_at`,
         user.id, pwSalt, passwordHash(password, pwSalt), now);
-      // The PIN hash syncs to the user's phones, which check it when unlocking.
-      db.run('UPDATE app_user SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?', pinSalt, sha256(pinSalt + pin), now, user.id);
+      if (pin) db.run('UPDATE app_user SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?', pinSalt, sha256(pinSalt + pin), now, user.id);
       db.run('DELETE FROM login_attempt WHERE user_id = ?', user.id);
       if (firstTime) db.run('DELETE FROM session WHERE token_hash = ?', sha256(b.changeToken));
       await audit(asDb(raw), { tenantId: tenant.id, branchId: tenant.branch_id, userId: user.id, deviceId: 'server', newId },
@@ -192,9 +200,41 @@ export function authRoutes(raw: DatabaseSync): Router {
     res.json({ user: { id: u.id, name: u.name, role: u.role, phone: u.phone }, device: { id: req.device!.id, name: req.device!.name, prefix: req.device!.prefix } });
   });
 
+  /** Whether this user has chosen a PIN (needed before the PIN lock can be turned on). */
+  r.get('/pin', requireUser(raw), (req, res) => { res.json({ hasPin: hasOwnPin(req.user!) }); });
+
+  /**
+   * Choose a PIN (turning the PIN lock on for the first time) or change it. Changing an existing PIN
+   * needs the current one, with the same lockout as unlocking.
+   */
+  r.post('/pin', requireUser(raw), async (req, res) => {
+    const u = req.user!;
+    if (hasOwnPin(u)) {
+      try {
+        checkWithLockout(raw, u.id, () => pinMatches(u, String(req.body?.currentPin ?? '')));
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 401) {
+          return res.status(400).json({ error: 'Current PIN is wrong', error_bn: 'বর্তমান পিন মেলেনি', code: 'wrong_pin' });
+        }
+        throw e;
+      }
+    }
+    const pin = validPin(req.body?.pin);
+    const salt = randomBytes(16).toString('hex');
+    db.run('UPDATE app_user SET pin_salt = ?, pin_hash = ?, updated_at = ? WHERE id = ?', salt, sha256(salt + pin), Date.now(), u.id);
+    db.run('DELETE FROM login_attempt WHERE user_id = ?', u.id);
+    const tenant = req.tenant!;
+    await audit(asDb(raw), { tenantId: tenant.id, branchId: tenant.branch_id, userId: u.id, deviceId: req.device?.id ?? 'server', newId },
+      'set_pin', 'app_user', u.id);
+    res.json({ hasPin: true });
+  });
+
   /** Opening the app on a signed-in phone: check the 5-digit PIN (same lockout as passwords). */
   r.post('/unlock', requireUser(raw), (req, res) => {
     const u = req.user!;
+    if (!hasOwnPin(u)) {
+      return res.status(400).json({ error: 'No PIN is set for this account', error_bn: 'এই অ্যাকাউন্টে কোনো পিন নেই', code: 'no_pin' });
+    }
     try {
       checkWithLockout(raw, u.id, () => pinMatches(u, String(req.body?.pin ?? '')));
     } catch (e) {

@@ -1,9 +1,9 @@
 import { useCallback, useState } from 'react';
 import { View } from 'react-native';
-import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSession } from '@/auth/session';
-import { getProduct, postStockMovement, updateProductPrices } from '@/api/shop';
+import { getProduct, postStockMovement, removeProductPhoto, setProductPhoto, updateProductPrices } from '@/api/shop';
 import type { MovementType, ProductDetail } from '@/db/repo';
 import { fromBanglaDigits, parseTaka } from '@/domain/money';
 import { fromBaseMilli } from '@/domain/quantity';
@@ -12,6 +12,7 @@ import {
   Button, Field, Group, IconTile, Notice, Pill, Row, Screen, Segmented, Sheet, T, Tap, color, radius, space, st,
   useToast, type IconName,
 } from '@/ui/kit';
+import { PhotoSlot } from '@/ui/ProductPhoto';
 
 const MOVE_ICON: Record<string, IconName> = {
   opening: 'flag-outline', purchase_receipt: 'download-outline', purchase_return: 'arrow-undo-outline',
@@ -106,12 +107,22 @@ export default function ProductDetailScreen() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: '' }} />
-      <T v="title">{p.name}</T>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.lg }}>
-        {[p.brand, p.category, p.size, p.grade, p.color].filter(Boolean).map((x) => (
-          <Pill key={x} label={x!} tone={color.inkSoft} />
-        ))}
+      <View style={{ flexDirection: 'row', gap: 14, alignItems: 'flex-start', marginBottom: space.lg }}>
+        <PhotoSlot id={p.id} photoAt={p.photo_at} size={84} disabled={!can('product.edit')}
+          onPicked={async (ph) => {
+            try { await setProductPhoto(api, p.id, ph.base64); toast(t('photo.saved')); load(); } catch (e) { toast(localErr(e), 'error'); }
+          }}
+          onRemove={async () => {
+            try { await removeProductPhoto(api, p.id); toast(t('photo.removed')); load(); } catch (e) { toast(localErr(e), 'error'); }
+          }} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <T v="title">{p.name}</T>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            {[p.brand, p.category, p.size, p.grade, p.color].filter(Boolean).map((x) => (
+              <Pill key={x} label={x!} tone={color.inkSoft} />
+            ))}
+          </View>
+        </View>
       </View>
 
       <View style={{ backgroundColor: out ? color.khataSoft : low ? color.amberSoft : color.surface, borderRadius: radius.xl, padding: space.xl, borderWidth: 1, borderColor: out || low ? 'transparent' : color.line, marginBottom: space.lg }}>
@@ -144,16 +155,16 @@ export default function ProductDetailScreen() {
       <Group title={t('pd.prices')} action={can('product.edit_price') ? (
         <T v="label" c={color.cobalt} onPress={() => setPrice({ sale: String(p.sale_price / 100), min: String(p.min_price / 100) })}>{t('common.change')}</T>
       ) : undefined}>
-        <Row title={t('pd.one', { unit: baseLabel })} right={<T v="bodyStrong">{money(p.sale_price)}</T>} last={p.units.length <= 1 && !showCost} />
-        {p.units.filter((u) => u.factor_to_base !== 1).map((u, i, arr) => (
+        {showCost ? (
+          <Row title={t('pd.avgCost')} right={<T v="bodyStrong" c={color.muted}>{money(p.avg_cost)}</T>} />
+        ) : null}
+        <Row title={t('pd.one', { unit: baseLabel })} right={<T v="bodyStrong">{money(p.sale_price)}</T>} />
+        {p.units.filter((u) => u.factor_to_base !== 1).map((u) => (
           <Row key={u.uom_code} title={t('pd.one', { unit: unitName(u) })} subtitle={`${fmtQty(u.factor_to_base)} ${baseLabel}`}
             right={<T v="bodyStrong">{money(u.sale_price ?? Math.round(p.sale_price * u.factor_to_base))}</T>}
-            last={i === arr.length - 1 && !showCost} />
+            />
         ))}
-        {showCost ? (
-          <Row title={t('pd.avgCost')} subtitle={t('pd.minSale', { amount: money(p.min_price) })}
-            right={<T v="bodyStrong" c={color.muted}>{money(p.avg_cost)}</T>} last />
-        ) : null}
+        <Row title={t('pd.minSaleRow')} subtitle={t('pd.one', { unit: baseLabel })} right={<T v="bodyStrong">{money(p.min_price)}</T>} last />
       </Group>
 
       <Group title={t('pd.history')}>

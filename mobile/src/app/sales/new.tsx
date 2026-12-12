@@ -16,6 +16,7 @@ import {
   Avatar, Button, Dashes, Field, Group, IconButton, IconTile, NoAccess, Notice, Row, Screen, SearchBar,
   Segmented, Sheet, T, Tap, color, radius, space, st, useTextStyle, useToast,
 } from '@/ui/kit';
+import { Select } from '@/ui/Select';
 import { motion } from '@/ui/theme';
 
 const lineLayout = LinearTransition.duration(motion.base).easing(Easing.out(Easing.cubic));
@@ -302,7 +303,7 @@ export default function NewMemo() {
           {pays.map((p, i) => (
             <Animated.View key={i} entering={FadeIn.duration(motion.fast)} layout={lineLayout}
               style={i > 0 ? { borderTopWidth: 1, borderColor: color.line, paddingTop: space.md } : undefined}>
-              <Segmented scroll value={p.method} onChange={(m) => setPay(i, { method: m })}
+              <Select title={t('select.payMethod')} value={p.method} onChange={(m) => setPay(i, { method: m })}
                 options={METHODS.map((m) => ({ value: m, label: t(METHOD_KEY[m]) }))} />
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Field style={{ flex: 1 }} placeholder={t('common.amount')} value={p.amount} keyboardType="decimal-pad"

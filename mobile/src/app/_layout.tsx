@@ -47,6 +47,11 @@ function AppStack() {
       <Stack.Screen name="sales/[id]" options={{ title: '' }} />
       <Stack.Screen name="users" options={{ title: t('users.title') }} />
       <Stack.Screen name="settings" options={{ title: t('settings.title') }} />
+      <Stack.Screen name="security" options={{ title: t('sec.title') }} />
+      <Stack.Screen name="pin" options={{ title: t('sec.pinLock') }} />
+      <Stack.Screen name="categories" options={{ title: t('cat.title') }} />
+      <Stack.Screen name="brands" options={{ title: t('brand.title') }} />
+      <Stack.Screen name="units" options={{ title: t('unit.title') }} />
     </Stack>
   );
 }

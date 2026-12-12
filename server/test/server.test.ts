@@ -166,6 +166,107 @@ test('everything is read and written through the API, trimmed by role', async ()
   assert.equal((await api(`/api/products/${pipeId}`, { token: owner })).body.qty_base, 45_000);
 });
 
+test('the owner sets up categories once; items are picked into them and listed by them', async () => {
+  assert.equal((await api('/api/categories', { token: rafiq, body: { name: 'Pipe' } })).status, 403, 'only the owner sets up categories');
+  const sanitary = (await api('/api/categories', { token: owner, body: { name: 'Sanitary' } })).body.id;
+  const pipe = (await api('/api/categories', { token: owner, body: { name: 'Pipe', parentId: sanitary } })).body.id;
+  const fittings = (await api('/api/categories', { token: owner, body: { name: 'Fittings', parentId: sanitary } })).body.id;
+  assert.match((await api('/api/categories', { token: owner, body: { name: 'pipe', parentId: sanitary } })).body.error, /already exists/);
+  assert.match((await api('/api/categories', { token: owner, body: { name: 'PVC', parentId: pipe } })).body.error, /two levels/);
+
+  const mk = (name: string, categoryId: string) => api('/api/products', { token: owner, body: { name, brand: 'RFL', baseUom: 'pcs', salePrice: 1000, categoryId } });
+  const elbow = (await mk('Elbow 1 inch', fittings)).body.id;
+  await mk('Pipe 1 inch', pipe);
+  assert.equal((await mk('Ghost', 'no-such-category')).status, 400);
+
+  const names = async (q: string) => (await api(`/api/products${q}`, { token: rafiq })).body.map((x: { name: string }) => x.name).sort();
+  assert.deepEqual(await names(`?category=${fittings}`), ['Elbow 1 inch']);
+  assert.deepEqual(await names(`?category=${sanitary}`), ['Elbow 1 inch', 'Pipe 1 inch'], 'a parent shows the items under it');
+  assert.deepEqual(await names('?search=fitt'), ['Elbow 1 inch'], 'search matches the category name');
+  assert.equal((await api(`/api/products/${elbow}`, { token: rafiq })).body.category, 'Fittings');
+
+  const cats = (await api('/api/categories', { token: rafiq })).body as { id: string; product_count: number }[];
+  assert.equal(cats.find((c) => c.id === fittings)?.product_count, 1);
+  assert.equal((await api(`/api/categories/${fittings}`, { token: owner, method: 'PATCH', body: { name: 'Fitting' } })).status, 204);
+  assert.match((await api(`/api/categories/${fittings}`, { token: owner, method: 'DELETE' })).body.error, /still has items/);
+  const empty = (await api('/api/categories', { token: owner, body: { name: 'Tiles' } })).body.id;
+  assert.equal((await api(`/api/categories/${empty}`, { token: owner, method: 'DELETE' })).status, 204);
+});
+
+test('an item photo is stored on the server and served to signed-in users only', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+  assert.equal((await api(`/api/products/${pipeId}/photo`, { token: rafiq, method: 'PUT', body: { mime: 'image/jpeg', base64: jpeg.toString('base64') } })).status, 403);
+  assert.equal((await api(`/api/products/${pipeId}/photo`, { token: owner, method: 'PUT', body: { mime: 'text/html', base64: 'AA==' } })).status, 400);
+  const put = await api(`/api/products/${pipeId}/photo`, { token: owner, method: 'PUT', body: { mime: 'image/jpeg', base64: jpeg.toString('base64') } });
+  assert.equal(put.status, 200);
+  assert.equal((await api(`/api/products/${pipeId}`, { token: rafiq })).body.photo_at, put.body.photo_at);
+  assert.equal((await api('/api/products?search=UPVC', { token: rafiq })).body[0].photo_at, put.body.photo_at);
+
+  const get = (token?: string) => fetch(`${base}/api/products/${pipeId}/photo`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  assert.equal((await get()).status, 401);
+  const res = await get(rafiq);
+  assert.equal(res.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), jpeg);
+
+  assert.equal((await api(`/api/products/${pipeId}/photo`, { token: owner, method: 'DELETE' })).status, 204);
+  assert.equal((await get(owner)).status, 404);
+  assert.equal((await api(`/api/products/${pipeId}`, { token: owner })).body.photo_at, null);
+});
+
+test('the owner keeps lists of brands and units; items pick from them', async () => {
+  assert.equal((await api('/api/brands', { token: rafiq, body: { name: 'Bengal' } })).status, 403, 'only the owner sets up brands');
+  const bengal = (await api('/api/brands', { token: owner, body: { name: 'Bengal' } })).body.id;
+  assert.match((await api('/api/brands', { token: owner, body: { name: 'bengal' } })).body.error, /already exists/);
+
+  assert.equal((await api('/api/uoms', { token: rafiq, body: { nameBn: 'গজ' } })).status, 403);
+  const gaj = await api('/api/uoms', { token: owner, body: { nameBn: 'গজ', nameEn: 'Yard', mustBeWhole: false } });
+  assert.equal(gaj.status, 201, JSON.stringify(gaj.body));
+  assert.match((await api('/api/uoms', { token: owner, body: { nameEn: 'yard' } })).body.error, /already exists/);
+  assert.match((await api('/api/uoms', { token: owner, body: {} })).body.error, /unit name/);
+
+  const item = await api('/api/products', { token: owner, body: { name: 'Hose', brandId: bengal, baseUom: gaj.body.code, salePrice: 5000 } });
+  assert.equal(item.status, 201, JSON.stringify(item.body));
+  const got = (await api(`/api/products/${item.body.id}`, { token: rafiq })).body;
+  assert.equal(got.brand, 'Bengal');
+  assert.equal(got.base_uom, gaj.body.code);
+
+  const uoms = (await api('/api/uoms', { token: rafiq })).body as { code: string; name_bn: string; product_count: number }[];
+  assert.equal(uoms.find((u) => u.code === gaj.body.code)?.product_count, 1);
+  assert.equal((await api('/api/brands', { token: rafiq })).body.find((b: { id: string }) => b.id === bengal).product_count, 1);
+
+  assert.equal((await api(`/api/uoms/${gaj.body.code}`, { token: owner, method: 'PATCH', body: { nameBn: 'গজ', nameEn: 'Yard', mustBeWhole: true } })).status, 204);
+  assert.match((await api(`/api/uoms/${gaj.body.code}`, { token: owner, method: 'DELETE' })).body.error, /still use/);
+  assert.match((await api(`/api/brands/${bengal}`, { token: owner, method: 'DELETE' })).body.error, /still use/);
+  assert.equal((await api(`/api/brands/${bengal}`, { token: owner, method: 'PATCH', body: { name: 'Bengal Plastic' } })).status, 204);
+  const spare = (await api('/api/brands', { token: owner, body: { name: 'Spare' } })).body.id;
+  assert.equal((await api(`/api/brands/${spare}`, { token: owner, method: 'DELETE' })).status, 204);
+  const spareUnit = (await api('/api/uoms', { token: owner, body: { nameEn: 'Drum', mustBeWhole: true } })).body.code;
+  assert.equal((await api(`/api/uoms/${spareUnit}`, { token: owner, method: 'DELETE' })).status, 204);
+});
+
+test('the PIN is optional: chosen later in the app, and an account without one cannot be unlocked', async () => {
+  const added = await api('/api/users', { token: owner, body: { name: 'Alamin', phone: '01622222222', role: 'manager' } });
+  assert.equal(added.status, 201);
+  const first = await api('/api/auth/login', { body: { phone: '01622222222', password: '00000', device: { name: 'Alamin phone' } } });
+  const done = await api('/api/auth/change-credentials', { body: { changeToken: first.body.changeToken, password: 'alamin-pass', device: { name: 'Alamin phone' } } });
+  assert.equal(done.status, 201, 'first sign-in needs only a password');
+  const alamin = done.body.session.token;
+
+  assert.equal((await api('/api/auth/pin', { token: alamin })).body.hasPin, false);
+  const noPin = await api('/api/auth/unlock', { token: alamin, body: { pin: '00000' } });
+  assert.equal(noPin.body.code, 'no_pin', 'the default 00000 never unlocks');
+
+  assert.match((await api('/api/auth/pin', { token: alamin, body: { pin: '11111' } })).body.error, /too easy/);
+  assert.equal((await api('/api/auth/pin', { token: alamin, body: { pin: '30571' } })).status, 200);
+  assert.equal((await api('/api/auth/pin', { token: alamin })).body.hasPin, true);
+  assert.equal((await api('/api/auth/unlock', { token: alamin, body: { pin: '30571' } })).status, 200);
+
+  const wrong = await api('/api/auth/pin', { token: alamin, body: { pin: '48261', currentPin: '99999' } });
+  assert.equal(wrong.body.code, 'wrong_pin', 'changing a PIN needs the current one');
+  assert.equal((await api('/api/auth/pin', { token: alamin, body: { pin: '48261', currentPin: '30571' } })).status, 200);
+  assert.equal((await api('/api/auth/unlock', { token: alamin, body: { pin: '48261' } })).status, 200);
+});
+
 test('PIN unlock is checked by the server, with lockout; password change; reset; turning off', async () => {
   const unlock = (token: string, pin: string) => api('/api/auth/unlock', { token, body: { pin } });
   assert.equal((await unlock(rafiq, '24680')).body.user.role, 'salesman');

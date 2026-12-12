@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSession } from '@/auth/session';
 import { cancelSale, getSale, updateShop } from '@/api/shop';
@@ -35,6 +35,11 @@ export default function MemoView() {
     }).catch((e) => setErr(localErr(e)));
   }, [api, id, localErr]);
   useFocusEffect(load);
+  // Header title = memo number. Set once per memo: an inline <Stack.Screen options={{…}}> made a new
+  // options object every render, which re-rendered the screen and looped.
+  const navigation = useNavigation();
+  const docNo = memo?.docNo;
+  useEffect(() => { if (docNo) navigation.setOptions({ title: docNo }); }, [navigation, docNo]);
   if (!memo || !shop || !user) return <Screen><Notice text={err} /></Screen>;
 
   const papers: { value: Paper; label: string; icon: 'receipt-outline' | 'document-outline' }[] = [
@@ -85,7 +90,6 @@ export default function MemoView() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: memo.docNo }} />
       <Notice text={err} />
 
       {/* The memo as a paper slip. Memos are always in Bangla, like the printout. */}

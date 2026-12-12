@@ -7,12 +7,12 @@ import { randomBytes } from 'node:crypto';
 import { V1, V2, V3, V4, V5 } from '../../mobile/src/db/schema.ts';
 import type { Db } from '../../mobile/src/db/repo.ts';
 import { uuidv7 } from '../../mobile/src/domain/ids.ts';
-import { SERVER_V1, SERVER_V2 } from './schema.ts';
+import { SERVER_V1, SERVER_V2, SERVER_V3 } from './schema.ts';
 
 export const newId = () => uuidv7((n) => new Uint8Array(randomBytes(n)));
 
 // Append only: a server database's user_version is its position in this list.
-const MIGRATIONS = [V1, V2, V3, V4, SERVER_V1, V5, SERVER_V2];
+const MIGRATIONS = [V1, V2, V3, V4, SERVER_V1, V5, SERVER_V2, SERVER_V3];
 
 export function openDatabase(file: string): DatabaseSync {
   const raw = new DatabaseSync(file);
@@ -33,7 +33,7 @@ export function openDatabase(file: string): DatabaseSync {
   return raw;
 }
 
-type Bind = (string | number | null)[];
+type Bind = (string | number | null | Uint8Array)[];
 
 /** Async adapter matching the app's Db interface, so repo/sales functions run here unchanged. */
 export function asDb(raw: DatabaseSync): Db {

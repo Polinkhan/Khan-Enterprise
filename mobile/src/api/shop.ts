@@ -1,7 +1,7 @@
 // Every shop read and write goes to the server. The server checks the role on each call and
 // trims what the role may not see (cost, profit, other staff's customers and memos).
 import type {
-  LedgerRow, MovementType, PartyKind, PartyListRow, ProductDetail, ProductListRow, UomRow, UserRow,
+  BrandRow, CategoryRow, LedgerRow, MovementType, PartyKind, PartyListRow, ProductDetail, ProductListRow, UomUsageRow, UserRow,
 } from '@/db/repo';
 import { NeedsApproval, type getSale as localGetSale, type SaleListRow, type SaleInput } from '@/db/sales';
 import type { Role } from '@/domain/permissions';
@@ -23,12 +23,33 @@ export interface ProductUnit { uom_code: string; name_bn: string; name_en: strin
 export const getShop = (api: Api) => api.request<ShopInfo>('GET', '/shop');
 export const updateShop = (api: Api, patch: Partial<ShopInfo>) => api.request<ShopInfo>('PATCH', '/shop', patch);
 export const dashboardSummary = (api: Api, date: string) => api.request<Dashboard>('GET', `/dashboard${qs({ date })}`);
-export const listUoms = (api: Api) => api.request<UomRow[]>('GET', '/uoms');
+export const listUoms = (api: Api) => api.request<UomUsageRow[]>('GET', '/uoms');
+export interface UomInput { nameBn: string; nameEn: string; mustBeWhole: boolean }
+export const createUom = (api: Api, u: UomInput) => api.request<{ code: string }>('POST', '/uoms', u).then((r) => r.code);
+export const updateUom = (api: Api, code: string, u: UomInput) => api.request('PATCH', `/uoms/${code}`, u);
+export const deleteUom = (api: Api, code: string) => api.request('DELETE', `/uoms/${code}`);
+
+// ---- brands (owner sets them up; everyone picks from them)
+export const listBrands = (api: Api) => api.request<BrandRow[]>('GET', '/brands');
+export const createBrand = (api: Api, name: string) => api.request<{ id: string }>('POST', '/brands', { name }).then((r) => r.id);
+export const renameBrand = (api: Api, id: string, name: string) => api.request('PATCH', `/brands/${id}`, { name });
+export const deleteBrand = (api: Api, id: string) => api.request('DELETE', `/brands/${id}`);
 
 // ---- products & stock
-export const listProducts = (api: Api, search = '', lowOnly = false) =>
-  api.request<ProductListRow[]>('GET', `/products${qs({ search, low: lowOnly })}`);
+export const listProducts = (api: Api, search = '', lowOnly = false, category?: string) =>
+  api.request<ProductListRow[]>('GET', `/products${qs({ search, low: lowOnly, category })}`);
 export const getProduct = (api: Api, id: string) => api.request<ProductDetail>('GET', `/products/${id}`);
+/** The photo itself is loaded by <ProductPhoto>, with the session token. */
+export const setProductPhoto = (api: Api, id: string, base64: string, mime = 'image/jpeg') =>
+  api.request<{ photo_at: number }>('PUT', `/products/${id}/photo`, { mime, base64 });
+export const removeProductPhoto = (api: Api, id: string) => api.request('DELETE', `/products/${id}/photo`);
+
+// ---- categories (owner sets them up; everyone picks from them)
+export const listCategories = (api: Api) => api.request<CategoryRow[]>('GET', '/categories');
+export const createCategory = (api: Api, name: string, parentId?: string | null) =>
+  api.request<{ id: string }>('POST', '/categories', { name, parentId: parentId ?? null }).then((r) => r.id);
+export const renameCategory = (api: Api, id: string, name: string) => api.request('PATCH', `/categories/${id}`, { name });
+export const deleteCategory = (api: Api, id: string) => api.request('DELETE', `/categories/${id}`);
 export const productUnits = (api: Api, id: string) => api.request<ProductUnit[]>('GET', `/products/${id}/units`);
 export const createProduct = (api: Api, input: Record<string, unknown>) =>
   api.request<{ id: string }>('POST', '/products', input).then((r) => r.id);

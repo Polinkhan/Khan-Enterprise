@@ -7,8 +7,9 @@ import type { PartyKind, PartyListRow } from '@/db/repo';
 import { useI18n } from '@/i18n';
 import { KIND_KEY } from '@/ui/labels';
 import {
-  Avatar, Button, EmptyState, GroupItem, IconButton, Row, SearchBar, Segmented, T, TabHeader, color, radius, space,
+  Avatar, Button, EmptyState, GroupItem, IconButton, Row, SearchBar, T, TabHeader, color, radius, space,
 } from '@/ui/kit';
+import { Select } from '@/ui/Select';
 
 export default function CustomersTab() {
   const { t, money, digits } = useI18n();
@@ -48,7 +49,7 @@ export default function CustomersTab() {
               </View>
             ) : null}
             <SearchBar value={q} onChangeText={setQ} placeholder={t('ledger.search')} />
-            <Segmented scroll value={kind} onChange={setKind} options={[
+            <Select title={t('select.show')} value={kind} onChange={setKind} options={[
               { value: 'all', label: t('ledger.everyone') },
               { value: 'due', label: t('ledger.hasDues'), icon: 'alert-circle-outline' },
               { value: 'customer', label: t('kind.customer') },

@@ -2,13 +2,15 @@ import { useCallback, useState } from 'react';
 import { FlatList, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSession } from '@/auth/session';
-import { listProducts } from '@/api/shop';
-import type { ProductListRow } from '@/db/repo';
+import { listCategories, listProducts } from '@/api/shop';
+import type { CategoryRow, ProductListRow } from '@/db/repo';
 import { fromBaseMilli } from '@/domain/quantity';
 import { useI18n } from '@/i18n';
 import {
-  Button, EmptyState, GroupItem, IconButton, IconTile, Pill, Row, SearchBar, Segmented, T, TabHeader, color, space,
+  Button, EmptyState, GroupItem, IconButton, Pill, Row, SearchBar, Segmented, T, TabHeader, color, space,
 } from '@/ui/kit';
+import { CategoryPicker } from '@/ui/CategoryPicker';
+import { ProductPhoto } from '@/ui/ProductPhoto';
 
 export default function ProductsTab() {
   const { t, money, digits, qty, unitName } = useI18n();
@@ -17,10 +19,13 @@ export default function ProductsTab() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<'all' | 'low'>(params.low ? 'low' : 'all');
   const [rows, setRows] = useState<ProductListRow[]>([]);
+  const [cats, setCats] = useState<CategoryRow[]>([]);
+  const [cat, setCat] = useState('');
 
   const load = useCallback(() => {
-    listProducts(api, q, filter === 'low').then(setRows).catch(() => {});
-  }, [api, q, filter]);
+    listProducts(api, q, filter === 'low', cat || undefined).then(setRows).catch(() => {});
+    listCategories(api).then(setCats).catch(() => {});
+  }, [api, q, filter, cat]);
   useFocusEffect(load);
 
   return (
@@ -41,13 +46,14 @@ export default function ProductsTab() {
               { value: 'all', label: t('stock.all'), icon: 'grid-outline' },
               { value: 'low', label: t('stock.low'), icon: 'alert-circle-outline' },
             ]} />
+            {cats.length ? <CategoryPicker categories={cats} value={cat} onChange={setCat} allLabel={t('cat.allItems')} /> : null}
           </View>
         }
         ListEmptyComponent={
           <EmptyState icon="cube-outline"
-            title={t(q ? 'stock.emptySearch' : filter === 'low' ? 'stock.emptyLow' : 'stock.emptyAll')}
-            body={t(q ? 'stock.emptySearchBody' : filter === 'low' ? 'stock.emptyLowBody' : 'stock.emptyAllBody')}
-            action={!q && filter === 'all' && can('product.edit')
+            title={t(q || cat ? 'stock.emptySearch' : filter === 'low' ? 'stock.emptyLow' : 'stock.emptyAll')}
+            body={t(q ? 'stock.emptySearchBody' : cat ? 'stock.emptyCatBody' : filter === 'low' ? 'stock.emptyLowBody' : 'stock.emptyAllBody')}
+            action={!q && !cat && filter === 'all' && can('product.edit')
               ? <Button label={t('stock.addFirst')} icon="add" onPress={() => router.push('/products/new')} /> : undefined} />
         }
         renderItem={({ item, index }) => {
@@ -60,7 +66,7 @@ export default function ProductsTab() {
               <Row
                 title={item.name}
                 subtitle={[item.brand, item.size, `${money(item.sale_price)} / ${unit}`].filter(Boolean).join('   ')}
-                left={<IconTile icon="cube" tone={out ? color.khata : low ? color.amber : color.cobalt} size={40} />}
+                left={<ProductPhoto id={item.id} photoAt={item.photo_at} size={44} tone={out ? color.khata : low ? color.amber : color.cobalt} />}
                 right={
                   <View style={{ alignItems: 'flex-end' }}>
                     <T v="heading" c={tone}>{qty(fromBaseMilli(item.qty_base))}</T>

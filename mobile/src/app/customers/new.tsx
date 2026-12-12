@@ -7,6 +7,7 @@ import type { PartyKind } from '@/db/repo';
 import { parseTaka } from '@/domain/money';
 import { useI18n } from '@/i18n';
 import { Button, Field, Group, NoAccess, Notice, Screen, Segmented, T, color, space, st, useToast } from '@/ui/kit';
+import { Select } from '@/ui/Select';
 
 export default function NewCustomer() {
   const toast = useToast();
@@ -47,7 +48,7 @@ export default function NewCustomer() {
   return (
     <Screen footer={<Button label={t('newCust.save')} icon="checkmark" size="lg" onPress={save} busy={busy} />}>
       <Notice text={err} />
-      <Segmented scroll value={kind} onChange={setKind} options={[
+      <Select label={t('select.kind')} value={kind} onChange={setKind} options={[
         { value: 'customer', label: t('kind.customer'), icon: 'person-outline' },
         { value: 'mistri', label: t('newCust.mistri'), icon: 'hammer-outline' },
         { value: 'supplier', label: t('kind.supplier'), icon: 'business-outline' },

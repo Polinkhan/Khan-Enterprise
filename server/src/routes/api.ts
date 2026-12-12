@@ -81,20 +81,61 @@ export function apiRoutes(raw: DatabaseSync): Router {
     });
   });
 
-  r.get('/uoms', async (_req, res) => { res.json(await repo.listUoms(db)); });
+  // ---------------------------------------------------------------- units & brands
+  // Everyone can see the lists (to pick from them); only the owner sets them up.
+  r.get('/uoms', async (_req, res) => { res.json(await repo.listUomsWithUsage(db)); });
+
+  const uomBody = (b: Record<string, unknown> | undefined) =>
+    ({ nameBn: String(b?.nameBn ?? ''), nameEn: String(b?.nameEn ?? ''), mustBeWhole: !!b?.mustBeWhole });
+
+  r.post('/uoms', requirePerm('settings.manage'), async (req, res) => {
+    res.status(201).json({ code: await repo.createUom(db, ctxOf(req), uomBody(req.body)) });
+  });
+
+  r.patch('/uoms/:code', requirePerm('settings.manage'), async (req, res) => {
+    await repo.updateUom(db, ctxOf(req), String(req.params.code), uomBody(req.body));
+    res.status(204).end();
+  });
+
+  r.delete('/uoms/:code', requirePerm('settings.manage'), async (req, res) => {
+    await repo.deleteUom(db, ctxOf(req), String(req.params.code));
+    res.status(204).end();
+  });
+
+  r.get('/brands', async (_req, res) => { res.json(await repo.listBrands(db)); });
+
+  r.post('/brands', requirePerm('settings.manage'), async (req, res) => {
+    res.status(201).json({ id: await repo.createBrand(db, ctxOf(req), String(req.body?.name ?? '')) });
+  });
+
+  r.patch('/brands/:id', requirePerm('settings.manage'), async (req, res) => {
+    await repo.renameBrand(db, ctxOf(req), String(req.params.id), String(req.body?.name ?? ''));
+    res.status(204).end();
+  });
+
+  r.delete('/brands/:id', requirePerm('settings.manage'), async (req, res) => {
+    await repo.deleteBrand(db, ctxOf(req), String(req.params.id));
+    res.status(204).end();
+  });
 
   // ---------------------------------------------------------------- products & stock
   r.get('/products/:id/units', async (req, res) => { res.json(await sales.productUnits(db, String(req.params.id))); });
 
+  const photoTimes = () => new Map(sq.all<{ product_id: string; updated_at: number }>(
+    'SELECT product_id, updated_at FROM product_photo').map((x) => [x.product_id, x.updated_at]));
+
   r.get('/products', async (req, res) => {
-    const rows = await repo.listProducts(db, String(req.query.search ?? ''), req.query.low === '1');
-    res.json(rows.map((p) => hideCost(req, p as unknown as Record<string, unknown>)));
+    const rows = await repo.listProducts(db, String(req.query.search ?? ''), req.query.low === '1',
+      req.query.category ? String(req.query.category) : undefined);
+    const photos = photoTimes();
+    res.json(rows.map((p) => hideCost(req, { ...p, photo_at: photos.get(p.id) ?? null } as unknown as Record<string, unknown>)));
   });
 
   r.get('/products/:id', async (req, res) => {
     const p = await repo.getProduct(db, String(req.params.id));
     if (!p) throw new HttpError(404, 'Item not found');
-    const out = hideCost(req, p as unknown as Record<string, unknown>);
+    const photo = sq.get<{ updated_at: number }>('SELECT updated_at FROM product_photo WHERE product_id = ?', p.id);
+    const out = hideCost(req, { ...p, photo_at: photo?.updated_at ?? null } as unknown as Record<string, unknown>);
     if (!userCan(req, 'cost.view')) out.movements = p.movements.map((m) => ({ ...m, unit_cost: undefined }));
     res.json(out);
   });
@@ -106,7 +147,7 @@ export function apiRoutes(raw: DatabaseSync): Router {
       throw new HttpError(403, 'Your role cannot enter opening stock');
     }
     const id = await repo.createProduct(db, ctxOf(req), {
-      name: String(b.name ?? ''), brand: b.brand, category: b.category, size: b.size, grade: b.grade, color: b.color,
+      name: String(b.name ?? ''), brand: b.brand, brandId: b.brandId ? String(b.brandId) : null, category: b.category, categoryId: b.categoryId ? String(b.categoryId) : null, size: b.size, grade: b.grade, color: b.color,
       sku: b.sku, barcode: b.barcode, baseUom: String(b.baseUom ?? 'pcs'), salePrice: Number(b.salePrice ?? 0),
       minPrice: Number(b.minPrice ?? 0), reorderLevel: Number(b.reorderLevel ?? 0), altUnits: Array.isArray(b.altUnits) ? b.altUnits : [],
       openingQty: Number(b.openingQty ?? 0), openingCost: Number(b.openingCost ?? 0),
@@ -117,6 +158,62 @@ export function apiRoutes(raw: DatabaseSync): Router {
   r.patch('/products/:id/prices', requirePerm('product.edit_price'), async (req, res) => {
     await repo.updateProductPrices(db, ctxOf(req), String(req.params.id), positiveInt(req.body?.salePrice, 'salePrice'),
       Number(req.body?.minPrice ?? 0));
+    res.status(204).end();
+  });
+
+  // ---------------------------------------------------------------- item photos
+  const PHOTO_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+  const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
+  r.get('/products/:id/photo', (req, res) => {
+    const ph = sq.get<{ mime: string; data: Uint8Array }>('SELECT mime, data FROM product_photo WHERE product_id = ?', String(req.params.id));
+    if (!ph) throw new HttpError(404, 'No photo');
+    // The URL carries ?v=<updated_at>, so a changed photo gets a new URL and old copies can be kept.
+    res.set('Cache-Control', 'private, max-age=31536000, immutable');
+    res.type(ph.mime).send(Buffer.from(ph.data));
+  });
+
+  /** Body: { mime, base64 }. The phone shrinks the photo first (about 800px), so it stays small. */
+  r.put('/products/:id/photo', requirePerm('product.edit'), async (req, res) => {
+    const id = String(req.params.id);
+    if (!sq.get('SELECT id FROM product WHERE id = ?', id)) throw new HttpError(404, 'Item not found');
+    const mime = String(req.body?.mime ?? 'image/jpeg');
+    if (!PHOTO_MIME.includes(mime)) throw new HttpError(400, 'Photo must be JPEG, PNG or WebP');
+    const data = Buffer.from(String(req.body?.base64 ?? ''), 'base64');
+    if (!data.length) throw new HttpError(400, 'Photo is empty');
+    if (data.length > MAX_PHOTO_BYTES) throw new HttpError(400, 'Photo is too large (2 MB at most)');
+    const at = Date.now();
+    sq.run(`INSERT INTO product_photo (product_id, mime, data, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(product_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = excluded.updated_at`,
+      id, mime, data, at);
+    await repo.audit(db, ctxOf(req), 'photo_set', 'product', id, null, { bytes: data.length });
+    res.json({ photo_at: at });
+  });
+
+  r.delete('/products/:id/photo', requirePerm('product.edit'), async (req, res) => {
+    const id = String(req.params.id);
+    if (sq.run('DELETE FROM product_photo WHERE product_id = ?', id).changes) {
+      await repo.audit(db, ctxOf(req), 'photo_remove', 'product', id);
+    }
+    res.status(204).end();
+  });
+
+  // ---------------------------------------------------------------- categories
+  // Everyone can see the list (to pick from it); only the owner sets it up.
+  r.get('/categories', async (_req, res) => { res.json(await repo.listCategories(db)); });
+
+  r.post('/categories', requirePerm('settings.manage'), async (req, res) => {
+    const id = await repo.createCategory(db, ctxOf(req), { name: String(req.body?.name ?? ''), parentId: req.body?.parentId ?? null });
+    res.status(201).json({ id });
+  });
+
+  r.patch('/categories/:id', requirePerm('settings.manage'), async (req, res) => {
+    await repo.renameCategory(db, ctxOf(req), String(req.params.id), String(req.body?.name ?? ''));
+    res.status(204).end();
+  });
+
+  r.delete('/categories/:id', requirePerm('settings.manage'), async (req, res) => {
+    await repo.deleteCategory(db, ctxOf(req), String(req.params.id));
     res.status(204).end();
   });
 

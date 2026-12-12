@@ -29,7 +29,7 @@ function greetingKey(): StringKey {
 export default function Home() {
   const insets = useSafeAreaInsets();
   const { t, lang, money, digits } = useI18n();
-  const { api, user, shop, signOut, lock, can } = useSession();
+  const { api, user, shop, signOut, lock, pinLock, can } = useSession();
   const [dash, setDash] = useState<Dash | null>(null);
   const [sales, setSales] = useState<Sales | null>(null);
   const [recent, setRecent] = useState<SaleListRow[]>([]);
@@ -158,13 +158,27 @@ export default function Home() {
               onPress={() => { setMore(false); router.push('/users'); }} />
           ) : null}
           {can('settings.manage') ? (
+            <Row title={t('more.categories')} subtitle={t('cat.sub')} left={<IconTile icon="folder-open" />}
+              onPress={() => { setMore(false); router.push('/categories'); }} />
+          ) : null}
+          {can('settings.manage') ? (
+            <Row title={t('more.brands')} subtitle={t('brand.sub')} left={<IconTile icon="pricetags" />}
+              onPress={() => { setMore(false); router.push('/brands'); }} />
+          ) : null}
+          {can('settings.manage') ? (
+            <Row title={t('more.units')} subtitle={t('unit.sub')} left={<IconTile icon="resize" />}
+              onPress={() => { setMore(false); router.push('/units'); }} />
+          ) : null}
+          {can('settings.manage') ? (
             <Row title={t('more.shop')} subtitle={t('more.shopSub')} left={<IconTile icon="storefront" />}
               onPress={() => { setMore(false); router.push('/settings'); }} />
           ) : null}
           <Row title={t('more.security')} subtitle={t('more.securitySub')} left={<IconTile icon="key" />}
-            onPress={() => { setMore(false); router.push('/secure'); }} />
-          <Row title={t('more.lock')} subtitle={t('more.lockSub')} left={<IconTile icon="lock-closed" />}
-            onPress={() => { setMore(false); lock(); }} />
+            onPress={() => { setMore(false); router.push('/security'); }} />
+          {pinLock ? (
+            <Row title={t('more.lock')} subtitle={t('more.lockSub')} left={<IconTile icon="lock-closed" />}
+              onPress={() => { setMore(false); lock(); }} />
+          ) : null}
           <Row title={t('more.signOut')} subtitle={t('more.signOutSub')} left={<IconTile icon="log-out" tone={color.khata} />} last
             onPress={async () => { setMore(false); await signOut(); router.replace('/login'); }} />
         </Group>
